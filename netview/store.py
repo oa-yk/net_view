@@ -242,6 +242,21 @@ class Store:
         self._exec("DELETE FROM devices WHERE mac=?", (mac,))
         self._exec("DELETE FROM results WHERE mac=?", (mac,))
 
+    def replace_device(self, old: str, new: str):
+        """機器の交換。利用者が付けた設定（表示名・メモ・種類・見出し・必須の印）を新しい記録に引き継ぎ、
+        古い記録は消す。新しい側に既にある設定は上書きしない。"""
+        with self.lock:
+            o = self.conn.execute("SELECT label, note, kind_override, category_id FROM devices WHERE mac=?",
+                                  (old,)).fetchone()
+            if o is not None:
+                self.conn.execute(
+                    "UPDATE devices SET label=COALESCE(label, ?), note=COALESCE(NULLIF(note, ''), ?), "
+                    "kind_override=COALESCE(kind_override, ?), category_id=COALESCE(category_id, ?) WHERE mac=?",
+                    (o["label"], o["note"], o["kind_override"], o["category_id"], new))
+            self.conn.execute("UPDATE OR IGNORE required SET mac=? WHERE mac=?", (new, old))
+            self.conn.commit()
+        self.delete_device(old)
+
     def save_hops(self, ts: float, hops: List[dict]):
         if not hops:   # 取得に失敗したときは、前回の経路を消さない
             return

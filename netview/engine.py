@@ -22,6 +22,8 @@ from .sysinfo import LocalNet
 
 PORTS = (22, 23, 80, 135, 139, 443, 445, 515, 554, 631, 1883, 3389, 8883, 9100)
 ENRICH_INTERVAL = 7 * 86400
+REPLACEABLE_KINDS = ("router", "ap", "printer", "iot")   # IP を固定で使う種類。交換されても IP は同じ
+REPLACE_WITHIN = 7 * 86400   # 交換とみなすのは、古い機器が最後に見えてからこの間に限る
 HIDE_AFTER = 30 * 86400    # これだけ見えない機器は一覧から外し、記録もやめる
 RETIRE_AFTER = 14 * 86400  # これだけ見えない機器は廃止されたとみなし、異常として知らせない
 DAY = 86400
@@ -278,15 +280,37 @@ class Engine:
             if not mac.startswith(("ip-", "self-")) and self.store.device("ip-" + ip):
                 self.store.delete_device("ip-" + ip)
 
+        replaced = self._replaced(observed)   # 同じ IP に別の MAC が現れた = 機器の交換
         known = {d["mac"] for d in self.store.devices()
-                 if d["last_seen"] is not None and ts - d["last_seen"] <= HIDE_AFTER}
+                 if d["last_seen"] is not None and ts - d["last_seen"] <= HIDE_AFTER} - set(replaced)
         self.store.upsert_devices([(mac, v[0]) for mac, v in observed.items()], ts)
+        for old, new in replaced.items():
+            self.store.replace_device(old, new)
         rows = [(ts, mac, 1, v[1], v[2]) for mac, v in observed.items()]
         for mac in known - set(observed):
             rows.append((ts, mac, 0, "none", None))
         self.store.add_results(rows)
         self._enrich(list(observed))
         return True
+
+    def _replaced(self, observed: Dict[str, tuple]) -> Dict[str, str]:
+        """{古い MAC: 新しい MAC}。IP を固定で使う種類（ルータ・AP・プリンタ・IoT）の機器が見えなくなり、
+        同じ IP に別の MAC が現れたとき、交換とみなす。PC などは DHCP で IP が使い回されるので対象にしない。"""
+        gateways = {ln.gateway for ln in self.localnets if ln.gateway}
+        by_ip = {v[0]: mac for mac, v in observed.items() if not mac.startswith(("ip-", "self-"))}
+        out: Dict[str, str] = {}
+        for d in self.store.devices():
+            mac = d["mac"]
+            new = by_ip.get(d["ip"])
+            if new is None or new == mac or mac in observed or mac.startswith(("ip-", "self-")):
+                continue
+            if d["last_seen"] is None or self.clock() - d["last_seen"] > REPLACE_WITHIN:
+                continue   # 見えなくなって長い記録は、交換ではなく別の機器の使い回し
+            sure = d["kind_override"] or ("router" if d["ip"] in gateways else None) \
+                or (d["kind_auto"] if d["conf"] == "高" else None)   # 推定の確度が低い種類では、消さない
+            if sure in REPLACEABLE_KINDS:
+                out[mac] = new
+        return out
 
     def _own_ips(self):
         return {ip for n in self.localnets for ip in [n.ip] + list(getattr(n, "aliases", []))}

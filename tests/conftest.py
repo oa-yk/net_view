@@ -1,8 +1,19 @@
+import gc
 import os
 import sys
 import time
 
+import pytest
+
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+
+
+@pytest.fixture(autouse=True)
+def collect_tk_objects_on_main_thread():
+    """壊した Tk の部品(StringVar など)は、回収されるときに Tcl を呼ぶ。別スレッド(巡回の作業スレッド)で
+    回収されると Windows ではプロセスごと落ちるので、各テストの後に、メインスレッドで回収を済ませる。"""
+    yield
+    gc.collect()
 
 
 def new_root(tries=4):

@@ -220,6 +220,63 @@ def test_dhcp_ip_change_keeps_history_by_mac(env):
         del MACS[new_ip]
 
 
+def _swap_ap(p, new_mac):
+    MACS[AP] = new_mac   # 同じ IP のまま、別の機器（別の MAC）に入れ替わる
+
+
+def test_replaced_ap_with_same_ip_takes_over_the_old_record(env):
+    eng, p, clock = env
+    old_mac = MACS[AP]
+    try:
+        cycle(eng, clock, 2)
+        eng.store.set_enrichment(old_mac, None, None, [], clock(), "ap", "高", [])
+        eng.store.set_label(old_mac, "2F AP")
+        eng.store.set_required(old_mac, "service", "x", True)
+        _swap_ap(p, "a4:00:00:00:00:99")
+        cycle(eng, clock, 4)
+        rows = [d for d in eng.snapshot()["devices"] if d["ip"] == AP]
+        assert [d["mac"] for d in rows] == ["a4:00:00:00:00:99"]
+        assert rows[0]["status"] == "up" and rows[0]["label"] == "2F AP"
+        assert eng.store.device(old_mac) is None
+        assert ("service", "x") in eng.required("a4:00:00:00:00:99")
+    finally:
+        MACS[AP] = old_mac
+
+
+def test_low_confidence_or_long_gone_records_are_not_taken_as_replacement(env):
+    eng, p, clock = env
+    old_mac = MACS[AP]
+    try:
+        cycle(eng, clock, 2)
+        eng.store.set_enrichment(old_mac, None, None, [], clock(), "ap", "低", [])   # 確度が低い推定
+        _swap_ap(p, "a4:00:00:00:00:97")
+        cycle(eng, clock, 2)
+        assert eng.store.device(old_mac) is not None
+        MACS[AP] = old_mac
+        eng.store.set_enrichment(old_mac, None, None, [], clock(), "ap", "高", [])
+        p.pingable.discard(AP); p.in_arp.discard(AP)
+        cycle(eng, clock, 1)
+        clock.advance(8 * DAY)   # 8日見えなかった後に、同じ IP を別の機器が使う
+        _swap_ap(p, "a4:00:00:00:00:96")
+        p.pingable.add(AP); p.in_arp.add(AP)
+        cycle(eng, clock, 1)
+        assert eng.store.device(old_mac) is not None
+    finally:
+        MACS[AP] = old_mac
+
+
+def test_pc_ip_reuse_does_not_delete_the_other_pc(env):
+    eng, p, clock = env
+    old_mac = MACS[PC]
+    try:
+        cycle(eng, clock, 2)
+        MACS[PC] = "a4:00:00:00:00:98"   # 夜に電源を切った PC の IP を、別の機器が DHCP で使う
+        cycle(eng, clock, 2)
+        assert eng.store.device(old_mac) is not None
+    finally:
+        MACS[PC] = old_mac
+
+
 def test_an_old_record_of_this_machine_seen_from_elsewhere_is_replaced_by_its_own(env):
     eng, _, clock = env
     eng.store.upsert_devices([("aa:bb:cc:00:00:99", "192.0.2.10")], clock())   # 以前、別の機器の巡回で見えていた自分
