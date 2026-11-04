@@ -1,0 +1,22 @@
+__pycache__/
+*.pyc
+.pytest_cache/
+
+# 実行時のデータ・設定（顧客の機器情報や認証情報を含む）
+*.sqlite
+*.sqlite-shm
+*.sqlite-wal
+*.sqlite.*.bak
+netview.json
+*.json.bak
+web_password.txt
+smtp_password.txt
+openai_key.txt
+notify_state.json
+
+# ビルド成果物
+dist/
+dist_next/
+build/
+*.spec
+*.exe

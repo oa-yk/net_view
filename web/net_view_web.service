@@ -1,0 +1,16 @@
+[Unit]
+Description=net_view (browser edition)
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=%USER%
+WorkingDirectory=%DIR%
+Environment=NETVIEW_HOME=%DIR%/web
+ExecStart=/usr/bin/python3 %DIR%/web/net_view_web.py
+Restart=on-failure
+RestartSec=10
+
+[Install]
+WantedBy=multi-user.target
