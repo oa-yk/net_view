@@ -118,6 +118,49 @@ def parse_nbtstat(text: str) -> Optional[str]:
     return m.group(1) if m else None
 
 
+_NBSTAT_QUERY = (b"\x13\x37\x00\x00\x00\x01\x00\x00\x00\x00\x00\x00" + b"\x20" + b"CK" + b"AA" * 15
+                 + b"\x00\x00\x21\x00\x01")   # NetBIOS ノード状態の問い合わせ（名前「*」）
+
+
+def parse_nbstat_reply(data: bytes) -> Optional[str]:
+    """NetBIOS ノード状態の応答から、機器名（個別名・種類 00）を取り出す。読めなければ None。"""
+    try:
+        pos = 12
+        pos = pos + 2 if data[pos] & 0xC0 == 0xC0 else data.index(b"\x00", pos) + 1
+        pos += 10   # 種類・クラス・TTL・長さ
+        count = data[pos]
+        pos += 1
+        for i in range(count):
+            raw = data[pos + 18 * i: pos + 18 * i + 18]
+            if len(raw) < 18:
+                break
+            flags = (raw[16] << 8) | raw[17]
+            if raw[15] == 0 and not flags & 0x8000:   # 種類 00 かつ グループ名ではない
+                for enc in ("utf-8", "cp932"):
+                    try:
+                        name = raw[:15].decode(enc).strip(" \x00")
+                        return name or None
+                    except UnicodeDecodeError:
+                        continue
+    except (IndexError, ValueError):
+        pass
+    return None
+
+
+def _netbios_name(ip: str, timeout: float = 2.0) -> Optional[str]:
+    """UDP 137 で機器名を直接尋ねる（OS のコマンドに頼らないので、Linux でも使える）。"""
+    s = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+    s.settimeout(timeout)
+    try:
+        s.sendto(_NBSTAT_QUERY, (ip, 137))
+        data, _ = s.recvfrom(1024)
+    except OSError:
+        return None
+    finally:
+        s.close()
+    return parse_nbstat_reply(data)
+
+
 def run_command(cmd: List[str], timeout: float) -> str:
     flags = getattr(subprocess, "CREATE_NO_WINDOW", 0)
     try:
@@ -194,5 +237,7 @@ class Prober:
         """
         ip = self.guard.require(ip)
         if sys.platform == "win32":
-            return parse_nbtstat(run_command(["nbtstat", "-A", ip], 5))
-        return None
+            name = parse_nbtstat(run_command(["nbtstat", "-A", ip], 5))
+            if name:
+                return name
+        return _netbios_name(ip)

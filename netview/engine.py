@@ -22,6 +22,7 @@ from .sysinfo import LocalNet
 
 PORTS = (22, 23, 80, 135, 139, 443, 445, 515, 554, 631, 1883, 3389, 8883, 9100)
 ENRICH_INTERVAL = 7 * 86400
+NAME_RETRY = 86400
 REPLACEABLE_KINDS = ("router", "ap", "printer", "iot")   # IP を固定で使う種類。交換されても IP は同じ
 REPLACE_WITHIN = 7 * 86400   # 交換とみなすのは、古い機器が最後に見えてからこの間に限る
 HIDE_AFTER = 30 * 86400    # これだけ見えない機器は一覧から外し、記録もやめる
@@ -172,6 +173,7 @@ class Engine:
         self.oui = oui
         self.localnets = localnets
         self.clock = clock
+        self._name_tried: Dict[str, float] = {}   # 名前を尋ね直した時刻（MAC ごと）
         self.network_provider = network_provider
         self._run_lock = threading.Lock()
         self.scanning = False
@@ -350,19 +352,23 @@ class Engine:
         """新しい機器と、1週間以上確認していない機器だけ、ポート・名前・種類を調べ直す。"""
         now = self.clock()
         self._own_name = socket.gethostname()   # 並列に調べる前に、1回だけ取る
-        todo = []
+        todo, retry = [], []
         for mac in macs:
             d = self.store.device(mac)
             if d["enriched_ts"] is None or now - d["enriched_ts"] > ENRICH_INTERVAL:
                 todo.append((mac, d["ip"]))
-        if not todo:
-            return
+            elif not d["name"] and not mac.startswith(("ip-", "self-"))                     and now - self._name_tried.get(mac, 0) > NAME_RETRY:
+                self._name_tried[mac] = now   # 名前が取れていない機器は、名前だけを毎日尋ね直す（ポート調査はしない）
+                retry.append((mac, d["ip"]))
         with ThreadPoolExecutor(max_workers=16) as ex:
+            found = list(ex.map(lambda t: self.prober.hostname(t[1]), retry))
+            todo += [t for t, name in zip(retry, found) if name]   # 名前が取れたら、種類も調べ直す
             list(ex.map(lambda t: self._enrich_one(*t), todo))
 
     def _enrich_one(self, mac: str, ip: str):
         ports = [p for p in PORTS if self.prober.tcp_open(ip, p)]
         name = self._own_name if ip in self._own_ips() else self.prober.hostname(ip)
+        name = name or (self.store.device(mac) or {"name": None})["name"]   # 取れなかったときは、前の名前で種類を判定する
         no_mac = mac.startswith(("ip-", "self-"))
         random_mac = (not no_mac) and is_random(mac)
         vendor = None if no_mac else self.oui.vendor(mac)

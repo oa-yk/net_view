@@ -92,7 +92,7 @@ class Store:
 
     def set_enrichment(self, mac, vendor, name, ports, ts, kind, conf, evidence):
         self._exec(
-            "UPDATE devices SET vendor=?, name=?, ports=?, enriched_ts=?, kind_auto=?, "
+            "UPDATE devices SET vendor=?, name=COALESCE(?, name), ports=?, enriched_ts=?, kind_auto=?, "
             "conf=?, evidence=? WHERE mac=?",
             (vendor, name, json.dumps(ports), ts, kind, conf, json.dumps(evidence, ensure_ascii=False), mac))
 

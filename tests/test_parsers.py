@@ -113,3 +113,38 @@ def test_guard_blocks_outside_segment_and_untrusted_trace_target():
         g.require_trace_target("198.51.100.1")
     assert g.require_trace_target("203.0.113.8") == "203.0.113.8"
 
+
+
+def _nbstat_reply(names):
+    body = bytes([len(names)]) + b"".join(
+        n.encode("cp932").ljust(15) + bytes([suffix, flags >> 8, flags & 0xFF]) for n, suffix, flags in names)
+    return (b"\x13\x37\x84\x00\x00\x00\x00\x01\x00\x00\x00\x00" + b"\x20" + b"CK" + b"AA" * 15 + b"\x00"
+            + b"\x00\x21\x00\x01\x00\x00\x00\x00" + (len(body) + 0).to_bytes(2, "big") + body)
+
+
+def test_nbstat_reply_gives_the_unique_workstation_name():
+    from netview.probe import parse_nbstat_reply
+    data = _nbstat_reply([("WORKGROUP", 0, 0x8400), ("FILESERVER", 0, 0x0400), ("FILESERVER", 0x20, 0x0400)])
+    assert parse_nbstat_reply(data) == "FILESERVER"
+
+
+def test_nbstat_reply_that_is_garbage_gives_none():
+    from netview.probe import parse_nbstat_reply
+    assert parse_nbstat_reply(b"") is None and parse_nbstat_reply(b"\x00" * 20) is None
+
+
+def test_re_enrichment_that_finds_no_name_keeps_the_known_name(tmp_path):
+    from netview.store import Store
+    st = Store(str(tmp_path / "t.sqlite"))
+    st.upsert_devices([("a4:00:00:00:00:01", "192.0.2.5")], 1.0)
+    st.set_enrichment("a4:00:00:00:00:01", None, "FILESERVER", [], 1.0, "pc", "高", [])
+    st.set_enrichment("a4:00:00:00:00:01", None, None, [], 2.0, "pc", "高", [])
+    assert st.device("a4:00:00:00:00:01")["name"] == "FILESERVER"
+
+
+def test_nbstat_reply_with_a_compressed_name_pointer():
+    from netview.probe import parse_nbstat_reply
+    data = _nbstat_reply([("FILESERVER", 0, 0x0400)])
+    head = data[:12]
+    body = data[12 + 34:]   # 名前(34バイト)を圧縮ポインタ(2バイト)に置き換える
+    assert parse_nbstat_reply(head + b"\xc0\x0c" + body) == "FILESERVER"

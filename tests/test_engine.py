@@ -283,3 +283,22 @@ def test_an_old_record_of_this_machine_seen_from_elsewhere_is_replaced_by_its_ow
     cycle(eng, clock)
     rows = [d for d in eng.snapshot()["devices"] if d["ip"] == "192.0.2.10"]
     assert [d["mac"] for d in rows] == ["self-192.0.2.10"]
+
+
+def test_device_without_a_name_is_asked_for_its_name_daily_without_a_port_scan(env):
+    eng, p, clock = env
+    names = {}
+    p.hostname = lambda ip: names.get(ip)
+    cycle(eng, clock, 1)
+    p.sent.clear()
+    cycle(eng, clock, 1)   # 初回の調査から600秒後: まだ尋ね直さない
+    assert p.sent == []
+    clock.advance(DAY)
+    names[PRN] = "PRINTER-1"
+    cycle(eng, clock, 1)   # 1日後: 名前だけ尋ね、取れた機器だけ調べ直す
+    assert {ip for ip, _ in p.sent} == {PRN}
+    assert eng.store.device(MACS[PRN])["name"] == "PRINTER-1"
+    p.hostname = lambda ip: None
+    clock.advance(8 * DAY)
+    cycle(eng, clock, 1)   # 再調査で名前が取れなくても、前の名前を残す
+    assert eng.store.device(MACS[PRN])["name"] == "PRINTER-1"
