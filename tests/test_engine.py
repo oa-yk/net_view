@@ -285,20 +285,40 @@ def test_an_old_record_of_this_machine_seen_from_elsewhere_is_replaced_by_its_ow
     assert [d["mac"] for d in rows] == ["self-192.0.2.10"]
 
 
-def test_device_without_a_name_is_asked_for_its_name_daily_without_a_port_scan(env):
+def test_device_without_a_name_gets_it_on_the_next_daily_survey_and_keeps_it_afterwards(env):
     eng, p, clock = env
     names = {}
     p.hostname = lambda ip: names.get(ip)
     cycle(eng, clock, 1)
-    p.sent.clear()
-    cycle(eng, clock, 1)   # 初回の調査から600秒後: まだ尋ね直さない
-    assert p.sent == []
+    assert eng.store.device(MACS[PRN])["name"] is None
     clock.advance(DAY)
     names[PRN] = "PRINTER-1"
-    cycle(eng, clock, 1)   # 1日後: 名前だけ尋ね、取れた機器だけ調べ直す
-    assert {ip for ip, _ in p.sent} == {PRN}
+    cycle(eng, clock, 1)
     assert eng.store.device(MACS[PRN])["name"] == "PRINTER-1"
     p.hostname = lambda ip: None
-    clock.advance(8 * DAY)
+    clock.advance(2 * DAY)
     cycle(eng, clock, 1)   # 再調査で名前が取れなくても、前の名前を残す
     assert eng.store.device(MACS[PRN])["name"] == "PRINTER-1"
+
+
+def test_a_newly_opened_port_is_recorded_once_and_raises_the_alert_count(env):
+    eng, p, clock = env
+    cycle(eng, clock, 1)
+    base = next(d for d in eng.snapshot()["devices"] if d["ip"] == PRN)["alerts"]
+    assert eng.store.changes(MACS[PRN]) == []   # 最初の調査は基準。変更ではない
+    clock.advance(DAY + 1)
+    p.open_ports[PRN] = {9100, 631, 23}
+    cycle(eng, clock, 1)
+    ch = [c for c in eng.store.changes(MACS[PRN]) if c["kind"] == "port"]
+    assert [c["name"] for c in ch] == ["ポート 23（Telnet）"] and ch[0]["new"] == "開いた"
+    assert next(d for d in eng.snapshot()["devices"] if d["ip"] == PRN)["alerts"] == base + 1
+    p.open_ports[PRN] = {9100, 631}   # 閉じる→また開く（一時的な取りこぼし）。重ねて残さない
+    clock.advance(DAY + 1)
+    cycle(eng, clock, 1)
+    p.open_ports[PRN] = {9100, 631, 23}
+    clock.advance(DAY + 1)
+    cycle(eng, clock, 1)
+    assert len([c for c in eng.store.changes(MACS[PRN]) if c["kind"] == "port"]) == 1
+    clock.advance(8 * DAY)   # 7日たてば、注意からは外れる
+    cycle(eng, clock, 1)
+    assert next(d for d in eng.snapshot()["devices"] if d["ip"] == PRN)["alerts"] == base

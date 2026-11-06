@@ -105,7 +105,7 @@ def task_status(t, now):
 
 ITEM_LABEL = {"service": "サービス", "container": "コンテナ", "task": "定期処理", "software": "導入ソフト",
               "version": "バージョン", "metric": "負荷", "check": "点検"}
-CHANGE_LABEL = {"os": "OS", "runtime": "ミドル", "container": "コンテナ", "software": "ソフト"}
+CHANGE_LABEL = {"os": "OS", "runtime": "ミドル", "container": "コンテナ", "software": "ソフト", "port": "公開"}
 
 
 def device_rows(d):
@@ -205,6 +205,7 @@ def inventory_summary(inv, now, required=()):
     lines += check_warnings(d, now)
     for kind, key, reason in required_problems(d, required):
         lines.append("⚠ 必須の%s「%s」: %s" % (ITEM_LABEL[kind], key.split("|")[0], reason))
+    lines += ["※ " + f["text"] for f in d.get("security", []) if f["level"] == "info"]
     lines += ["※ " + n for n in d.get("notes", [])]
     return lines
 
@@ -266,6 +267,7 @@ def check_warnings(d, now):
             out.append("⚠ 証明書「%s」（%s）は、期限が切れています" % (name, source))
         elif days <= CERT_WARN_DAYS:
             out.append("⚠ 証明書「%s」（%s）は、あと %d 日で期限が切れます" % (name, source, int(days)))
+    out += ["⚠ " + f["text"] for f in d.get("security", []) if f["level"] in ("ng", "soon")]
     out += ["⚠ ログのエラーが急に増えています: %s（%d 件、前の週は %d 件）" % s for s in log_surges(d)]
     if clock_problem(d, CLOCK_WARN):
         out.append("⚠ この機器の時計が、監視PCと %d 秒ずれています" % abs(int(d["clock_offset"])))

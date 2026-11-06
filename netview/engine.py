@@ -21,8 +21,10 @@ from .store import Store
 from .sysinfo import LocalNet
 
 PORTS = (22, 23, 80, 135, 139, 443, 445, 515, 554, 631, 1883, 3389, 8883, 9100)
-ENRICH_INTERVAL = 7 * 86400
-NAME_RETRY = 86400
+ENRICH_INTERVAL = 86400      # ポートの調べ直し。新しく開いたポートに、翌日までに気づくため
+PORT_NAMES = {22: "SSH", 23: "Telnet", 80: "HTTP", 135: "RPC", 139: "NetBIOS", 443: "HTTPS", 445: "SMB",
+              515: "LPD", 554: "RTSP", 631: "IPP", 1883: "MQTT", 3389: "RDP", 8883: "MQTT/TLS", 9100: "RAW印刷"}
+PORT_ALERT_DAYS = 7          # 新しく開いたポートを注意として示す期間
 REPLACEABLE_KINDS = ("router", "ap", "printer", "iot")   # IP を固定で使う種類。交換されても IP は同じ
 REPLACE_WITHIN = 7 * 86400   # 交換とみなすのは、古い機器が最後に見えてからこの間に限る
 HIDE_AFTER = 30 * 86400    # これだけ見えない機器は一覧から外し、記録もやめる
@@ -122,6 +124,7 @@ def inventory_alert_count(d: dict, required=(), now=None) -> int:
     n = sum(inventory_alerts(d)) + len(required_problems(d, required))
     if now is not None:
         n += sum(1 for _, _, days in cert_days(d, now, served_only=True) if days <= CERT_ALERT_DAYS)
+    n += sum(1 for f in d.get("security", []) if f["kind"] == "eol" and f["level"] == "ng")
     return n + (1 if clock_problem(d, CLOCK_ALERT) else 0)
 
 
@@ -173,7 +176,7 @@ class Engine:
         self.oui = oui
         self.localnets = localnets
         self.clock = clock
-        self._name_tried: Dict[str, float] = {}   # 名前を尋ね直した時刻（MAC ごと）
+        self.vuln = None   # VulnDb（あれば、報告された導入ソフトを脆弱性情報と照合する）
         self.network_provider = network_provider
         self._run_lock = threading.Lock()
         self.scanning = False
@@ -314,6 +317,25 @@ class Engine:
                 out[mac] = new
         return out
 
+    def _record_new_ports(self, mac, before, ports):
+        """前回の調査より後に新しく開いたポートを、変更の履歴に残す（最初の調査は基準なので残さない）。
+        応答が一時的に取れなかっただけのポートが、再び開いて見えても、一定期間内の同じポートは重ねて残さない。"""
+        if before is None or before["enriched_ts"] is None or not before["ports"]:
+            return
+        now = self.clock()
+        old = set(json.loads(before["ports"]))
+        recent = {c["name"] for c in self.store.changes(mac, 100)
+                  if c["kind"] == "port" and now - c["ts"] <= PORT_ALERT_DAYS * 86400}
+        for p in sorted(set(ports) - old):
+            name = "ポート %d（%s）" % (p, PORT_NAMES.get(p, "?"))
+            if name not in recent:
+                self.store.add_change(mac, now, "port", name, "", "開いた")
+
+    def new_ports(self, mac, now):
+        """最近、新しく開いたポートの数（機器一覧の注意の数に加える）。"""
+        return len({c["name"] for c in self.store.changes(mac, 100)
+                    if c["kind"] == "port" and now - c["ts"] <= PORT_ALERT_DAYS * 86400})
+
     def _own_ips(self):
         return {ip for n in self.localnets for ip in [n.ip] + list(getattr(n, "aliases", []))}
 
@@ -339,7 +361,15 @@ class Engine:
     def inventory(self, mac: str):
         """機器から報告された内容。(報告時刻, 内容) か、報告がなければ None。"""
         row = self.store.inventory(mac)
-        return (row["ts"], json.loads(row["data"])) if row else None
+        if not row:
+            return None
+        data = json.loads(row["data"])
+        if self.vuln:   # サポート終了・悪用された脆弱性との照合（手元のデータだけで行う）
+            try:
+                data["security"] = self.vuln.assess(data)
+            except Exception:   # 照合の不具合で、機器一覧や通知を止めない
+                data["security"] = []
+        return row["ts"], data
 
     def _in_local(self, ip: str) -> bool:
         try:
@@ -349,20 +379,17 @@ class Engine:
         return any(addr in ln.network for ln in self.localnets)
 
     def _enrich(self, macs: List[str]):
-        """新しい機器と、1週間以上確認していない機器だけ、ポート・名前・種類を調べ直す。"""
+        """新しい機器と、1日以上調べていない機器だけ、ポート・名前・種類を調べ直す（名前が取れなかった機器もここで試し直す）。"""
         now = self.clock()
         self._own_name = socket.gethostname()   # 並列に調べる前に、1回だけ取る
-        todo, retry = [], []
+        todo = []
         for mac in macs:
             d = self.store.device(mac)
             if d["enriched_ts"] is None or now - d["enriched_ts"] > ENRICH_INTERVAL:
                 todo.append((mac, d["ip"]))
-            elif not d["name"] and not mac.startswith(("ip-", "self-"))                     and now - self._name_tried.get(mac, 0) > NAME_RETRY:
-                self._name_tried[mac] = now   # 名前が取れていない機器は、名前だけを毎日尋ね直す（ポート調査はしない）
-                retry.append((mac, d["ip"]))
+        if not todo:
+            return
         with ThreadPoolExecutor(max_workers=16) as ex:
-            found = list(ex.map(lambda t: self.prober.hostname(t[1]), retry))
-            todo += [t for t, name in zip(retry, found) if name]   # 名前が取れたら、種類も調べ直す
             list(ex.map(lambda t: self._enrich_one(*t), todo))
 
     def _enrich_one(self, mac: str, ip: str):
@@ -378,8 +405,10 @@ class Engine:
             vendor = platform
         else:
             c = classify.classify(vendor, ports, name, random_mac)
+        before = self.store.device(mac)
         self.store.set_enrichment(mac, vendor, name, ports, self.clock(),
                                   c.kind, c.confidence, c.evidence)
+        self._record_new_ports(mac, before, ports)
 
     # ---- 状態の算出 -------------------------------------------------
     def snapshot(self) -> dict:
@@ -450,7 +479,7 @@ class Engine:
             status = "off"     # 普段から電源が入っていない機器の停止は異常として扱わない
         inv = self.inventory(mac)
         required = self.store.required(mac)
-        alerts = inventory_alert_count(inv[1], required, now) if inv else 0
+        alerts = (inventory_alert_count(inv[1], required, now) if inv else 0) + self.new_ports(mac, now)
         if inv and required and now - inv[0] > STALE_AFTER:
             alerts += 1   # 必須の項目があるのに報告が止まっている（動いているか確認できない）
         return {

@@ -186,6 +186,10 @@ class Store:
         return [dict(r) for r in self._all(
             "SELECT ts, kind, name, old, new FROM changes WHERE mac=? ORDER BY ts DESC, rowid DESC LIMIT ?", (mac, limit))]
 
+    def add_change(self, mac: str, ts: float, kind: str, name: str, old: str, new: str):
+        self._exec("INSERT INTO changes(ts, mac, kind, name, old, new) VALUES(?,?,?,?,?,?)",
+                   (ts, mac, kind, name, old, new))
+
     def inventory(self, mac: str):
         rows = self._all("SELECT ts, data FROM inventory WHERE mac=?", (mac,))
         return rows[0] if rows else None

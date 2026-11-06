@@ -31,7 +31,7 @@ MAX_CHANGES = 5
 
 # 外部の AI へは、機器名・サービス名・証明書名などを出さず、この種別と件数だけを渡す
 KIND_TEXT = {"down": "応答なし", "svc": "サービスの失敗", "late": "定期処理の遅れ", "task": "定期処理の失敗",
-             "req": "必須項目の異常", "stale": "報告の停止", "cert": "証明書の期限", "clock": "時計のずれ"}
+             "req": "必須項目の異常", "stale": "報告の停止", "cert": "証明書の期限", "clock": "時計のずれ", "eol": "サポートの終了"}
 
 
 def _num(v):
@@ -94,6 +94,9 @@ def collect(engine, now):
         for name, _src, days in cert_days(d, now, served_only=True):
             if days <= CERT_ALERT_DAYS:
                 add("cert|%s" % name, "証明書 %s の期限が近い（残り %d 日）" % (name, int(days)))
+        for f in d.get("security", []):
+            if f["kind"] == "eol" and f["level"] == "ng":   # 版の確認が要る KEV 該当は、通知しない（画面に出す）
+                add("eol|%s" % f["name"], f["text"])
         if clock_problem(d, CLOCK_ALERT):
             add("clock", "機器の時計が %d 秒ずれています" % abs(d["clock_offset"]))
     return out

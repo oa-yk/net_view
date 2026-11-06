@@ -22,6 +22,7 @@ from netview.probe import Guard, Prober
 from netview.receiver import Receiver
 from netview.runtime import Scheduler, load_password, make_provider
 from netview.store import Store
+from netview.vuln import VulnDb
 from netview.web import Api, make_server
 
 BASE = os.environ.get("NETVIEW_HOME") or HERE   # 設定・DB の置き場所
@@ -49,6 +50,9 @@ def main():
         print("trace_target は IP アドレスで指定してください: %s" % s.trace_target, file=sys.stderr)
         return 1
     engine = Engine(s, Store(s.db_path), Prober(guard), OuiDb.load(s.oui_path), nets, network_provider=provider)
+    vuln = VulnDb(BASE)
+    engine.vuln = vuln
+    vuln.start()
     receiver = Receiver(engine.store, engine.is_local, s.agent_port)
     if s.agent_listen:
         receiver.start()   # 失敗しても監視は続ける（理由は画面に出る）
