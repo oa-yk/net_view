@@ -206,7 +206,17 @@ async function load(force) {
     const key = JSON.stringify(s, (k, v) => (k === "now" ? undefined : v));
     STATE = s;
     if (force || key !== STATE_KEY) { STATE_KEY = key; render(); }
-  } catch (e) { $("info").textContent = "サーバーに接続できません"; $("info").className = "info bad"; }
+  } catch (e) {
+    // 前段の認証（Cloudflare Access など）の有効期限が切れると、取得が別ドメインへの転送で失敗する。
+    // その場合はページを読み直して、認証画面へ進ませる。サーバーが本当に落ちているときは、読み直さない。
+    // 読み直しは1分に1回まで（ページだけ通して API だけ転送する構成でも、読み直しが続かないように）
+    try {
+      const p = await fetch("/api/meta", {redirect: "manual"});
+      const last = Number(sessionStorage.getItem("nv_reload") || 0);
+      if (p.type === "opaqueredirect" && Date.now() - last > 60000) { sessionStorage.setItem("nv_reload", String(Date.now())); location.reload(); return; }
+    } catch (e2) {}
+    $("info").textContent = "サーバーに接続できません"; $("info").className = "info bad";
+  }
 }
 async function requestScan(kind) {
   const r = await api("/api/scan", {kind});
