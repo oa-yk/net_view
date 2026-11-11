@@ -62,6 +62,17 @@ def _apply_style(root):
     root.option_add("*TCombobox*Listbox.foreground", TEXT)
 
 
+def _wheel_units(delta):
+    """ホイールの回転量 → スクロール行数。Windows は 120 刻み、macOS は 1 刻みで符号が逆向きに効く。"""
+    if sys.platform == "darwin":
+        return -delta
+    return -1 * (delta // 120)
+
+
+# macOS は右クリックが Button-2（Control+クリックも右クリック扱い）
+RIGHT_CLICK = "<Button-2>" if sys.platform == "darwin" else "<Button-3>"
+
+
 def _dark_titlebar(win):
     """Windows 10/11 のタイトルバーも暗くする（効かない環境では何もしない）。"""
     if sys.platform != "win32":
@@ -129,7 +140,7 @@ class App:
         sb.pack(side="right", fill="y")
         self.canvas.pack(side="left", fill="both", expand=True)
         self.canvas.bind("<Configure>", lambda e: self.draw())
-        self.canvas.bind("<MouseWheel>", lambda e: self.canvas.yview_scroll(-1 * (e.delta // 120), "units"))
+        self.canvas.bind("<MouseWheel>", lambda e: self.canvas.yview_scroll(_wheel_units(e.delta), "units"))
         self.canvas.bind("<B1-Motion>", self._drag_move)
         self.canvas.bind("<ButtonRelease-1>", self._drag_end)
         self._sections = []   # (上端, 下端, カテゴリid)。ドラッグの移し先を決めるのに使う
@@ -246,7 +257,7 @@ class App:
             c.create_text(bx + bw / 2, y + 11, text=label, fill=INK, font=(FONT, 8, "bold"), tags=(tag,))
         c.create_line(20, y + 30, width - 20, y + 30, fill=LINE)
         c.tag_bind(tag, "<Double-Button-1>", lambda e, i=cat["id"]: self.rename_category(i))
-        c.tag_bind(tag, "<Button-3>", lambda e, i=cat["id"]: self.category_menu(e, i))
+        c.tag_bind(tag, RIGHT_CLICK, lambda e, i=cat["id"]: self.category_menu(e, i))
         c.tag_bind(tag, "<Enter>", lambda e: c.configure(cursor="xterm"))
         c.tag_bind(tag, "<Leave>", lambda e: c.configure(cursor=""))
 
@@ -288,7 +299,7 @@ class App:
                       fill=MUTED, font=(FONT, 8), tags=(tag,))
         # 動かさずに離せば詳細、動かして離せばカテゴリの移動。触れると枠が明るくなる
         c.tag_bind(tag, "<Button-1>", lambda e, m=d["mac"], n=label: self._drag_start(e, m, n))
-        c.tag_bind(tag, "<Button-3>", lambda e, m=d["mac"]: self.device_menu(e, m))
+        c.tag_bind(tag, RIGHT_CLICK, lambda e, m=d["mac"]: self.device_menu(e, m))
         c.tag_bind(tag, "<Enter>", lambda e: (c.itemconfigure(rect, outline="#6c8cff", width=2),
                                               c.configure(cursor="hand2")))
         c.tag_bind(tag, "<Leave>", lambda e: (
@@ -524,7 +535,7 @@ class App:
             m.add_command(label="すべてコピー", command=lambda: self.to_clipboard(box.get("1.0", "end-1c")))
             m.tk_popup(event.x_root, event.y_root)
         box.bind("<Button-1>", lambda e: box.focus_set(), add="+")
-        box.bind("<Button-3>", menu)
+        box.bind(RIGHT_CLICK, menu)
         box.bind("<Control-a>", lambda e: (box.tag_add("sel", "1.0", "end-1c"), "break")[1])
         box.bind("<Control-c>", lambda e: (self.to_clipboard(selected() or box.get("1.0", "end-1c")), "break")[1])
 
@@ -679,7 +690,7 @@ class App:
             m.add_command(label="一覧をすべてコピー", command=lambda: self.to_clipboard(rows_text(False)))
             m.tk_popup(event.x_root, event.y_root)
         tree.copy_selection = lambda: self.to_clipboard(rows_text(True))   # Ctrl+C と右クリックのメニューが呼ぶ処理
-        tree.bind("<Button-3>", tree_menu)
+        tree.bind(RIGHT_CLICK, tree_menu)
         tree.bind("<Control-c>", lambda e: tree.copy_selection())
         tree.bind("<Control-a>", lambda e: (tree.selection_set(tree.get_children()), "break")[1])
 

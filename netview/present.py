@@ -1,5 +1,6 @@
 """画面に依存しない表示用の部品（tkinter の画面とブラウザの画面で共通）。"""
 import re
+import sys
 import time
 
 from .engine import (inventory_problems, CERT_WARN_DAYS, CLOCK_WARN, LOAD_WARN, NET_ERR_WARN, STALE_AFTER, cert_days,
@@ -34,7 +35,7 @@ DRAG_MIN = 6   # これ以上動かしたらドラッグとみなす（それ未
 OVERALL_TEXT = {"ok": "正常", "warn": "注意", "ng": "異常"}
 OVERALL_COLOR = {"ok": COLORS["up"], "warn": COLORS["warn"], "ng": COLORS["down"]}
 CHIP_W, CHIP_H, GAP = 178, 66, 8
-FONT = "Meiryo UI"
+FONT = "Hiragino Sans" if sys.platform == "darwin" else "Meiryo UI"
 _SUFFIX = re.compile(
     r"[,.\s]*\b(co\.?,?\s*ltd\.?|inc\.?|corporation|corp\.?|limited|ltd\.?|llc|gmbh|"
     r"technology|technologies|electronics|company|co\.)\s*$", re.I)

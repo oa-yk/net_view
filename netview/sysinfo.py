@@ -11,7 +11,7 @@ _IP = re.compile(r"\b(\d{1,3}(?:\.\d{1,3}){3})\b")
 MAX_PREFIX_SPAN = 22  # これより広いセグメントは自分の周りの /24 に絞る
 # 他社・別拠点への入口になり得る VPN 系アダプタの名前
 _VPN_NAME = re.compile(
-    r"(?<![a-z])(vpn|tap|tun|ppp|wireguard|openvpn|zerotier|tailscale)(?![a-z])", re.I)
+    r"(?<![a-z])(vpn|tap|u?tun|ppp|wireguard|openvpn|zerotier|tailscale)(?![a-z])", re.I)   # utun は macOS
 
 
 @dataclass
@@ -101,9 +101,47 @@ def parse_ip_addr(addr_text: str, route_text: str) -> List[LocalNet]:
     return nets
 
 
+def parse_ifconfig(if_text: str, route_text: str) -> List[LocalNet]:
+    """macOS の `ifconfig` と `route -n get default` から {IP, マスク, GW} を取り出す。
+
+    マスクは 16 進（0xffffff00）で出る。既定の経路のインターフェースだけが GW を持つ。
+    """
+    gw, gw_if = None, None
+    for line in route_text.splitlines():
+        m = re.match(r"\s*gateway:\s*(\S+)", line)
+        if m:
+            gw = m.group(1)
+        m = re.match(r"\s*interface:\s*(\S+)", line)
+        if m:
+            gw_if = m.group(1)
+    nets, dev = [], ""
+    for line in if_text.splitlines():
+        head = re.match(r"^([A-Za-z0-9]+):", line)
+        if head:
+            dev = head.group(1)
+            continue
+        m = re.match(r"\s+inet\s+(\d{1,3}(?:\.\d{1,3}){3})\s+netmask\s+(0x[0-9a-fA-F]{8})", line)
+        if not m:
+            continue
+        ip = m.group(1)
+        if ip.startswith(("169.254.", "127.")):
+            continue
+        mask = str(ipaddress.IPv4Address(int(m.group(2), 16)))
+        if not _is_mask(mask):
+            continue
+        net = ipaddress.ip_interface("%s/%s" % (ip, mask)).network
+        if net.prefixlen < MAX_PREFIX_SPAN:
+            net = ipaddress.ip_network("%s/24" % ip, strict=False)
+        nets.append(LocalNet(ip, net, gw if dev == gw_if else None, dev))
+    return nets
+
+
 def local_networks(include_virtual: bool = False) -> List[LocalNet]:
     if sys.platform == "win32":
         return monitorable(parse_ipconfig(run_command(["ipconfig"], 15)), include_virtual)
+    if sys.platform == "darwin":
+        return monitorable(parse_ifconfig(run_command(["ifconfig"], 15),
+                                          run_command(["route", "-n", "get", "default"], 15)), include_virtual)
     nets = parse_ip_addr(run_command(["ip", "-4", "-o", "addr", "show"], 15),
                          run_command(["ip", "-4", "route", "show", "default"], 15))
     return monitorable(nets, include_virtual)

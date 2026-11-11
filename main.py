@@ -16,6 +16,10 @@ from netview.ui import App
 
 # exe 化したときは exe の隣を基準にする（一時展開先ではなく、DB や設定を残せる場所）
 BASE = os.path.dirname(os.path.abspath(sys.executable if getattr(sys, "frozen", False) else __file__))
+if sys.platform == "darwin" and getattr(sys, "frozen", False):
+    # .app の中には書かない。設定と DB は利用者のフォルダに置く
+    BASE = os.path.expanduser("~/Library/Application Support/net_view")
+    os.makedirs(BASE, exist_ok=True)
 LOCK_PORT = 47653
 
 
@@ -28,6 +32,10 @@ def main():
         return 1
 
     s = settings_mod.load(BASE)
+    if sys.platform == "darwin":
+        s.agent_listen = False   # Mac 版は報告エージェントを使わない。自分から見える範囲だけを巡回する
+        if getattr(sys, "frozen", False) and not os.path.exists(s.oui_path):
+            s.oui_path = os.path.join(getattr(sys, "_MEIPASS", BASE), "data", "oui.csv")
     provider = make_provider(s)
     nets = provider()   # 空でも起動する（ネットワークが戻れば、次の巡回から観測を始める）
 

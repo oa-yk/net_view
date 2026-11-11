@@ -148,3 +148,56 @@ def test_nbstat_reply_with_a_compressed_name_pointer():
     head = data[:12]
     body = data[12 + 34:]   # 名前(34バイト)を圧縮ポインタ(2バイト)に置き換える
     assert parse_nbstat_reply(head + b"\xc0\x0c" + body) == "FILESERVER"
+
+
+ARP_MAC = """\
+? (192.0.2.1) at a4:0:0:0:1:b on en0 ifscope [ethernet]
+? (192.0.2.9) at (incomplete) on en0 ifscope [ethernet]
+? (192.0.2.255) at ff:ff:ff:ff:ff:ff on en0 ifscope [ethernet]
+"""
+
+
+def test_parse_arp_macos_zero_pads_octets():
+    # macOS は桁を省いて表示する（0:5d → 00:5d）
+    assert parse_arp(ARP_MAC) == {"192.0.2.1": "a4:00:00:00:01:0b"}
+
+
+def test_ping_timeout_is_milliseconds_on_macos(monkeypatch):
+    import netview.probe as probe
+    seen = {}
+    monkeypatch.setattr(probe.sys, "platform", "darwin")
+    monkeypatch.setattr(probe, "run_command", lambda cmd, t: seen.setdefault("cmd", cmd) and "ttl=64 time=0.487 ms")
+    p = probe.Prober(Guard(["192.0.2.0/24"]), ping_timeout_ms=1000)
+    assert p.ping("192.0.2.1") == 0.487
+    assert seen["cmd"][seen["cmd"].index("-W") + 1] == "1000"
+
+
+IFCONFIG_MAC = """\
+lo0: flags=8049<UP,LOOPBACK,RUNNING,MULTICAST> mtu 16384
+\tinet 127.0.0.1 netmask 0xff000000
+en0: flags=8863<UP,BROADCAST,SMART,RUNNING,SIMPLEX,MULTICAST> mtu 1500
+\tinet 192.0.2.77 netmask 0xffffff00 broadcast 192.0.2.255
+\tstatus: active
+utun3: flags=8051<UP,POINTOPOINT,RUNNING,MULTICAST> mtu 1380
+\tinet 198.51.100.5 netmask 0xffffffff
+"""
+ROUTE_MAC = """\
+   route to: default
+    gateway: 192.0.2.1
+  interface: en0
+"""
+
+
+def test_parse_ifconfig_macos():
+    from netview.sysinfo import monitorable, parse_ifconfig
+    nets = monitorable(parse_ifconfig(IFCONFIG_MAC, ROUTE_MAC))
+    assert [(n.ip, str(n.network), n.gateway, n.adapter) for n in nets] == [
+        ("192.0.2.77", "192.0.2.0/24", "192.0.2.1", "en0")]
+
+
+def test_macos_utun_is_treated_as_vpn():
+    from netview.sysinfo import LocalNet, monitorable
+    import ipaddress
+    nets = [LocalNet("192.0.2.77", ipaddress.ip_network("192.0.2.0/24"), "192.0.2.1", "en0"),
+            LocalNet("198.51.100.5", ipaddress.ip_network("198.51.100.0/24"), "198.51.100.1", "utun3")]
+    assert [n.adapter for n in monitorable(nets)] == ["en0"]

@@ -46,9 +46,9 @@ class Guard:
         return addr
 
 
-_MAC = re.compile(r"(?i)\b([0-9a-f]{2}(?:[-:][0-9a-f]{2}){5})\b")
+_MAC = re.compile(r"(?i)\b([0-9a-f]{1,2}(?:[-:][0-9a-f]{1,2}){5})\b")   # macOS は桁を省く（0:5d:4d:f）
 _IP = re.compile(r"\b(\d{1,3}(?:\.\d{1,3}){3})\b")
-_RTT = re.compile(r"[=<]\s*(\d+)\s*ms", re.I)
+_RTT = re.compile(r"[=<]\s*(\d+(?:\.\d+)?)\s*ms", re.I)
 _HOP = re.compile(r"^\s*(\d+)\s+(.*)$")
 _HOP_MS = re.compile(r"(<?\d+)\s*ms", re.I)
 _NBT_NAME = re.compile(r"^\s*(\S+)\s+<00>\s+\S+", re.M)
@@ -62,7 +62,7 @@ def parse_arp(text: str) -> Dict[str, str]:
         mac = _MAC.search(line)
         if not ip or not mac:
             continue
-        m = mac.group(1).lower().replace("-", ":")
+        m = ":".join(p.zfill(2) for p in mac.group(1).lower().replace("-", ":").split(":"))
         if m in ("ff:ff:ff:ff:ff:ff", "00:00:00:00:00:00") or m.startswith("01:00:5e"):
             continue
         table[ip.group(1)] = m
@@ -188,6 +188,8 @@ class Prober:
         ip = self.guard.require(ip)
         if sys.platform == "win32":
             cmd = ["ping", "-n", "1", "-w", str(self.ping_timeout_ms), ip]
+        elif sys.platform == "darwin":
+            cmd = ["ping", "-c", "1", "-W", str(self.ping_timeout_ms), ip]   # macOS の -W はミリ秒
         else:
             cmd = ["ping", "-c", "1", "-W", str(max(1, self.ping_timeout_ms // 1000)), ip]
         out = run_command(cmd, self.ping_timeout_ms / 1000 + 3)
