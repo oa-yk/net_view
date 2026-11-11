@@ -24,7 +24,7 @@ FETCH_TIMEOUT = 20
 EOL_PRODUCTS = {
     "ubuntu": "ubuntu", "debian": "debian", "python": "python", "nodejs": "nodejs", "nginx": "nginx",
     "docker": "docker-engine", "tomcat": "tomcat", "postgresql": "postgresql", "mysql": "mysql",
-    "mariadb": "mariadb", "php": "php", "redis": "redis",
+    "mariadb": "mariadb", "php": "php", "redis": "redis", "macos": "macos",
 }
 NOT_THE_PRODUCT = {"compose", "cli", "buildx", "desktop", "doc", "docs", "dev", "client", "manager",
                    "workbench", "shell", "connector", "router", "utilities", "odbc", "studio", "plugin", "driver"}   # 製品の付属品は版が別
@@ -98,6 +98,8 @@ def eol_findings(entries, eol_data, today):
             ver = m.group(0) if m else None
         if not slug or not ver or not isinstance(eol_data.get(slug), list):
             continue
+        if slug == "macos" and not (name or "").lower().startswith("macos"):
+            continue   # 名前に macOS を含むだけのソフト（「… for macOS」など）を、OS と取り違えない
         cyc = match_cycle(eol_data[slug], ver)
         end = eol_date(cyc) if cyc else None
         if end is None or (slug, cyc["cycle"]) in seen:

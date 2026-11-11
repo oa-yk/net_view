@@ -165,6 +165,98 @@ def test_local_ipv4s_never_returns_loopback_or_autoconfig():
     assert all(not ip.startswith(("127.", "169.254.")) for ip in agent.local_ipv4s())
 
 
+# ---- macOS（コマンド出力は架空の例） -----------------------------------------------
+MAC_NETSTAT_IB = """Name       Mtu   Network       Address            Ipkts Ierrs     Ibytes    Opkts Oerrs     Obytes  Coll
+lo0        16384 <Link#1>                          100     0      10000      100     0      10000     0
+lo0        16384 127           127.0.0.1           100     -      10000      100     -      10000     -
+en0        1500  <Link#6>    aa:bb:cc:00:11:22  5000     2    9000000     4000     1    3000000     0
+en0        1500  192.0.2.0/24  192.0.2.20         5000     -    9000000     4000     -    3000000     -
+en1        1500  <Link#7>                          10     0       2000       10     0       1000     0
+utun0      1380  <Link#8>                         900     0     500000      900     0     500000     0
+"""
+
+
+def test_mac_versions_and_launchd_services():
+    assert agent.parse_sw_vers("ProductName:\t\tmacOS\nProductVersion:\t\t14.5\nBuildVersion:\t\t23F79\n") == "macOS 14.5"
+    assert agent.parse_sw_vers("ProductName:\tMac OS X\nProductVersion:\t10.15.7\n") == "macOS 10.15.7"
+    assert agent.parse_sw_vers("") == ""
+    text = ("PID\tStatus\tLabel\n"
+            "412\t0\tcom.example.sync\n"
+            "-\t0\tcom.example.idle\n"            # 動いていないが正常終了: 載せない
+            "-\t78\tcom.example.broken\n"          # 動いておらず異常終了: 失敗
+            "-\t-15\tcom.example.stopped\n"        # シグナルで止めた（負の値）: 失敗とは数えない
+            "321\t0\tcom.apple.Finder\n"           # OS 付属: 載せない
+            "-\t0\tapplication.com.example.x.1\n"  # 一時的なもの: 載せない
+            "99\t0\tcom.openssh.sshd\n")
+    got = {s["name"]: s["state"] for s in agent.parse_launchctl(text)}
+    assert got == {"com.example.broken": "failed", "com.example.sync": "running"}
+
+
+def test_mac_load_readings():
+    top = ("Processes: 400 total\nCPU usage: 40.00% user, 10.00% sys, 50.00% idle\n"
+           "Processes: 401 total\nCPU usage: 3.00% user, 2.00% sys, 95.00% idle\n")
+    assert agent.parse_mac_top(top) == 5.0   # 2回目の測定を使う
+    assert agent.parse_mac_top("") is None
+    vm = ("Mach Virtual Memory Statistics: (page size of 16384 bytes)\n"
+          "Pages free:                               100.\nPages active:                             500.\n"
+          "Pages inactive:                           300.\nPages speculative:                         50.\n"
+          "Pages purgeable:                           50.\n")
+    # 使える分 = 100+300+50+50 = 500ページ。全体は 1000ページ分 → 使用 50%
+    assert agent.parse_vm_stat(vm, 1000 * 16384) == 50.0
+    # en0 と en1 だけ（lo0・utun は除く。アドレス欄の有無・同じ名前の2行目は数えない）
+    nbytes, errs = agent.parse_netstat_ib(MAC_NETSTAT_IB)
+    assert nbytes == 9000000 + 3000000 + 2000 + 1000 and errs == 2 + 1
+
+
+def test_mac_listening_ports_and_inventory():
+    text = ("Active Internet connections (including servers)\n"
+            "Proto Recv-Q Send-Q  Local Address          Foreign Address        (state)\n"
+            "tcp4       0      0  *.8080                 *.*                    LISTEN\n"
+            "tcp4       0      0  127.0.0.1.5432         *.*                    LISTEN\n"
+            "tcp6       0      0  *.22                   *.*                    LISTEN\n"
+            "tcp6       0      0  ::1.631                *.*                    LISTEN\n"
+            "tcp4       0      0  192.0.2.20.50000       192.0.2.30.443         ESTABLISHED\n")
+    assert agent.parse_listen_netstat(text) == {("127.0.0.1", 8080), ("127.0.0.1", 5432), ("127.0.0.1", 22)}
+    assert agent.parse_brew_versions("git 2.43.0\nnode 20.1.0 21.0.0\n") == [
+        {"name": "git", "version": "2.43.0", "vendor": "Homebrew"},
+        {"name": "node", "version": "21.0.0", "vendor": "Homebrew"}]
+    import plistlib
+    app = plistlib.dumps({"CFBundleName": "Acme Notes", "CFBundleShortVersionString": "3.2.1",
+                          "CFBundleIdentifier": "example.acme.notes"})
+    assert agent.mac_app_info(app) == {"name": "Acme Notes", "version": "3.2.1", "vendor": "example.acme.notes"}
+    assert agent.mac_app_info(plistlib.dumps({"CFBundleName": "Safari", "CFBundleIdentifier": "com.apple.Safari"})) is None
+    assert agent.mac_app_info(b"not a plist") is None
+    assert agent.mac_app_info(plistlib.dumps(["not", "a", "dict"])) is None   # 辞書でない plist で落ちない
+    assert agent.mac_launchd_tasks([plistlib.dumps(["x"])]) == []
+    jobs = agent.mac_launchd_tasks([
+        plistlib.dumps({"Label": "example.backup", "StartInterval": 3600, "ProgramArguments": ["/usr/local/bin/b", "-x"]}),
+        plistlib.dumps({"Label": "example.daily", "StartCalendarInterval": {"Hour": 3}, "Disabled": True, "Program": "/d"}),
+        plistlib.dumps({"Label": "example.always", "RunAtLoad": True}),   # 時刻で動くものではない
+        plistlib.dumps({"Label": "com.apple.thing", "StartInterval": 5}), b"junk"])
+    assert [(j["name"], j["state"], j["schedule"]) for j in jobs] == [
+        ("example.backup", "", "3600 秒ごと"), ("example.daily", "Disabled", "時刻指定")]
+
+
+def test_mac_launchd_registration_and_root_check(monkeypatch, capsys):
+    import plistlib
+    p = plistlib.loads(agent.mac_plist(["/usr/bin/python3", "/usr/local/net_agent/net_agent.py", "--serve"]))
+    assert p["Label"] == "net_agent" and p["RunAtLoad"] is True and p["KeepAlive"] == {"SuccessfulExit": False}
+    assert p["ProgramArguments"][-1] == "--serve" and "/opt/homebrew/bin" in p["EnvironmentVariables"]["PATH"]
+    monkeypatch.setattr(agent.os, "geteuid", lambda: 501, raising=False)
+    assert agent.install_mac(["x"]) == 2 and "root" in capsys.readouterr().out   # 一般ユーザーでは何も書かない
+
+
+def test_macos_support_end_is_checked_like_other_operating_systems():
+    import datetime
+    from netview.vuln import eol_findings, entries_of
+    data = {"macos": [{"cycle": "14", "eol": "2026-09-01"}, {"cycle": "15", "eol": False}]}
+    found = eol_findings(entries_of({"versions": [{"kind": "os", "name": "OS", "version": "macOS 14.5"}]}), data,
+                         datetime.date(2026, 11, 6))
+    assert [f["level"] for f in found] == ["ng"] and found[0]["name"] == "macos 14"
+    # 名前に macOS を含むだけのソフトは、OS とは別
+    assert eol_findings([("Acme Sync for macOS", "14.1")], data, datetime.date(2026, 11, 6)) == []
+
+
 # ---- 受信側 ---------------------------------------------------------------
 def _report(**kw):
     base = {"v": 1, "host": "pc1", "os": "windows", "collected": time.time(), "notes": [],

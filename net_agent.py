@@ -1,6 +1,6 @@
 """net_agent: 導入した機器で動いているものを集め、同じセグメントの net_view へ報告する。
 
-- 標準ライブラリのみ。Windows / Linux（Ubuntu）/ Docker に対応（Python 3.8 以降）。
+- 標準ライブラリのみ。Windows / Linux（Ubuntu）/ macOS / Docker に対応（Python 3.8 以降）。
 - 送る相手は、同じセグメントへの問い合わせ（UDP ブロードキャスト）で見つける。宛先の設定は要らない。
 - 探索も接続もしない。この機器が自分で集めた情報を、見つけた net_view へ1回送るだけ。
 
@@ -8,7 +8,7 @@
     python net_agent.py            集めて報告する（普段はこれを定期実行する）
     python net_agent.py --print    集めた内容を表示するだけ（送らない）
     python net_agent.py --monitor 192.0.2.10   問い合わせを使わず、宛先を指定する
-    python net_agent.py --install  30分ごとの定期実行を登録する（Windows: タスクスケジューラ / Linux: systemd タイマー）
+    python net_agent.py --install  30分ごとの定期実行を登録する（Windows: タスクスケジューラ / Linux: systemd / macOS: launchd）
 """
 import json
 import os
@@ -25,6 +25,8 @@ REPLY = b"NETVIEW!1"
 MAX_ITEMS = 300
 TASK_NAME = "net_agent"
 IS_WINDOWS = sys.platform.startswith("win")
+IS_MAC = sys.platform == "darwin"
+OS_NAME = "windows" if IS_WINDOWS else "macos" if IS_MAC else "linux"
 
 
 # ---- コマンド実行 ----------------------------------------------------------
@@ -665,6 +667,8 @@ def collect_metrics(report, path=None, now=None, samples=None):
         pass
     elif IS_WINDOWS:
         samples = windows_samples()
+    elif IS_MAC:
+        samples = [s for s in (mac_sample() for _ in range(SAMPLES)) if s]
     else:
         counters = [linux_counters()]
         for _ in range(SAMPLES):
@@ -797,6 +801,9 @@ def listening_ports():
             if host and str(c.get("LocalPort", "")).isdigit():
                 found.add((host, int(c["LocalPort"])))
         return found
+    if IS_MAC:
+        rc, out = run(["netstat", "-anp", "tcp"], timeout=20)
+        return parse_listen_netstat(out) if rc == 0 else set()
     return parse_listen_ports(_read_proc("/proc/net/tcp")) | parse_listen_ports(_read_proc("/proc/net/tcp6"))
 
 
@@ -840,6 +847,8 @@ def collect_log_errors():
                       "Group-Object ProviderName | Sort-Object Count -Descending | Select-Object -First 15 Name,Count | "
                       "ConvertTo-Json -Compress")
         return {str(g.get("Name", "")): int(g.get("Count", 0)) for g in _json_list(out)} if rc == 0 else None
+    if IS_MAC:
+        return None   # macOS のログ集計は未対応（注記として報告に載る）
     rc, out = run(["journalctl", "-p", "err", "-S", "-7days", "--no-pager", "-q", "-o", "short-unix"], timeout=60)
     if rc != 0:
         return None
@@ -873,7 +882,7 @@ def collect_weekly(report, path=None, now=None):
         logs = collect_log_errors()
         notes = []
         if logs is None:   # 取得に失敗したときは「0件」と区別できるよう、注記を残す
-            logs, notes = {}, ["ログのエラーを取得できませんでした（権限不足、または取得に時間がかかりすぎました）"]
+            logs, notes = {}, ["ログのエラーを取得できませんでした（権限不足、取得に時間がかかりすぎた、またはこの OS では未対応）"]
         truncated = len(previous) >= MAX_LOG_SOURCES   # 前の週に上位だけを保存していたら、載っていない発生源は「0件」ではなく不明
         state = {"ts": now, "certs": collect_certs(), "notes": notes,
                  "logs": [{"name": k, "count": v, "prev": previous.get(k, None if truncated or not had_previous else 0)}
@@ -1091,6 +1100,222 @@ def collect_cron(notes):
     return unique
 
 
+# ---- macOS ------------------------------------------------------------------
+MAC_NET_IF = re.compile(r"^en\d+$")   # 物理のインターフェースだけ（lo0・utun・awdl・bridge などは除く）
+MAC_PATH = "/usr/bin:/bin:/usr/sbin:/sbin:/usr/local/bin:/opt/homebrew/bin"
+
+
+def parse_sw_vers(text):
+    """`sw_vers` の出力 → 「macOS 14.5」。"""
+    kv = {m.group(1): m.group(2).strip() for m in re.finditer(r"^(\w+):\s*(.*)$", text or "", re.M)}
+    name, ver = kv.get("ProductName", ""), kv.get("ProductVersion", "")
+    if not ver:
+        return ""
+    return "%s %s" % ("macOS" if name in ("", "Mac OS X", "macOS") else name, ver)
+
+
+def parse_launchctl(text):
+    """`launchctl list` の出力（PID / Status / Label）。OS 付属（com.apple.*）と一時的なものは除く。"""
+    out = []
+    for line in text.splitlines():
+        parts = line.split("\t") if "\t" in line else line.split(None, 2)
+        if len(parts) < 3 or parts[0].strip() == "PID":
+            continue
+        pid, status, label = parts[0].strip(), parts[1].strip(), parts[2].strip()
+        low = label.lower()
+        if not label or low.startswith(("com.apple.", "application.", "0x", "com.openssh.")):
+            continue
+        if pid.isdigit():
+            state = "running"
+        elif status.isdigit() and status != "0":
+            state = "failed"   # 動いておらず、直近の終了コードが正の値（負はシグナルで止めた場合なので、失敗とは数えない）
+        else:
+            continue
+        out.append({"name": label, "display": "", "state": state, "path": ""})
+    return sorted(out, key=lambda x: x["name"].lower())[:MAX_ITEMS]
+
+
+def parse_mac_top(text):
+    """`top -l 2` の出力 → CPU の使用率（%）。2回目の測定（1回目は起動からの累計に近いので使わない）。"""
+    hits = re.findall(r"CPU usage:.*?([\d.]+)%\s*idle", text or "")
+    return round(max(0.0, 100.0 - float(hits[-1])), 1) if hits else None
+
+
+def parse_vm_stat(text, memsize):
+    """`vm_stat` と物理メモリの量(byte) → メモリの使用率（%）。空き・非アクティブ・投機・パージ可能を「使える分」とする。"""
+    m = re.search(r"page size of (\d+) bytes", text or "")
+    page = int(m.group(1)) if m else 4096
+    pages = {k: int(v) for k, v in re.findall(r"^Pages ([a-z ]+?):\s+(\d+)\.", text or "", re.M)}
+    avail = sum(pages.get(k, 0) for k in ("free", "inactive", "speculative", "purgeable")) * page
+    return round(max(0.0, 100.0 * (1 - avail / memsize)), 1) if memsize else 0.0
+
+
+def parse_netstat_ib(text):
+    """`netstat -ib` → (送受信バイト, 送受信エラーの数)。リンク層の行（<Link#n>）だけを、en* について数える。"""
+    nbytes = errs = 0
+    seen = set()
+    for line in text.splitlines():
+        f = line.split()
+        if len(f) < 8 or not f[2].startswith("<Link#") or not MAC_NET_IF.match(f[0]) or f[0] in seen:
+            continue
+        seen.add(f[0])
+        v = f[-7:]   # Ipkts Ierrs Ibytes Opkts Oerrs Obytes Coll（アドレス欄があっても無くても、末尾の7つは同じ）
+        try:
+            nbytes += int(v[2]) + int(v[5])
+            errs += int(v[1]) + int(v[4])
+        except ValueError:
+            continue
+    return nbytes, errs
+
+
+def parse_listen_netstat(text):
+    """`netstat -anp tcp`（macOS）→ 待ち受けている (接続先, ポート)。ローカルのアドレスは「アドレス.ポート」。"""
+    out = set()
+    for line in text.splitlines():
+        f = line.split()
+        if len(f) < 6 or not f[0].startswith("tcp") or f[-1] != "LISTEN":
+            continue
+        addr, _, port = f[3].rpartition(".")
+        if not port.isdigit():
+            continue
+        host = _listen_host("0.0.0.0" if addr == "*" else addr)
+        if host:
+            out.add((host, int(port)))
+    return out
+
+
+def parse_brew_versions(text):
+    """`brew list --versions` → [{name, version}]。複数の版が入っていれば最後（新しい）を使う。"""
+    out = []
+    for line in text.splitlines():
+        f = line.split()
+        if len(f) >= 2:
+            out.append({"name": f[0], "version": f[-1], "vendor": "Homebrew"})
+    return out
+
+
+def mac_app_info(plist_bytes):
+    """アプリの Info.plist → {name, version, vendor}。OS 付属（com.apple.*）は None。"""
+    import plistlib
+    try:
+        p = plistlib.loads(plist_bytes)
+    except Exception:
+        return None
+    if not isinstance(p, dict):
+        return None
+    ident = str(p.get("CFBundleIdentifier", ""))
+    name = str(p.get("CFBundleDisplayName") or p.get("CFBundleName") or "")
+    if not name or ident.startswith("com.apple."):
+        return None
+    return {"name": name, "version": str(p.get("CFBundleShortVersionString") or p.get("CFBundleVersion") or ""),
+            "vendor": ident}
+
+
+def mac_launchd_tasks(plists):
+    """LaunchDaemons / LaunchAgents の plist（bytes のリスト）→ 時刻や間隔で動くもの。OS 付属は除く。"""
+    import plistlib
+    out = []
+    for raw in plists:
+        try:
+            p = plistlib.loads(raw)
+        except Exception:
+            continue
+        if not isinstance(p, dict):
+            continue
+        label = str(p.get("Label", ""))
+        if not label or label.startswith("com.apple."):
+            continue
+        if "StartInterval" in p:
+            sched = "%s 秒ごと" % p["StartInterval"]
+        elif "StartCalendarInterval" in p:
+            sched = "時刻指定"
+        else:
+            continue
+        cmd = " ".join(str(x) for x in (p.get("ProgramArguments") or [p.get("Program", "")]))
+        out.append({"name": label, "source": "launchd", "state": "Disabled" if p.get("Disabled") else "",
+                    "schedule": sched, "command": cmd})
+    return sorted(out, key=lambda t: t["name"].lower())[:MAX_ITEMS]
+
+
+def _mac_dir_plists(path, pattern):
+    import glob
+    out = []
+    for f in sorted(glob.glob(os.path.join(path, pattern))):
+        try:
+            with open(f, "rb") as fh:
+                out.append(fh.read())
+        except OSError:
+            continue
+    return out
+
+
+def mac_sample():
+    """macOS の負荷を1回測る（約1〜2秒）。ディスクの使用時間は取れないので 0 とする。測れなければ None。"""
+    t0 = time.monotonic()
+    n1 = parse_netstat_ib(run(["netstat", "-ib"], timeout=10)[1])
+    rc, top = run(["top", "-l", "2", "-s", "1", "-n", "0"], timeout=30)
+    cpu = parse_mac_top(top) if rc == 0 else None
+    rc, size = run(["sysctl", "-n", "hw.memsize"], timeout=10)
+    rc2, vm = run(["vm_stat"], timeout=10)
+    n2 = parse_netstat_ib(run(["netstat", "-ib"], timeout=10)[1])
+    dt = max(time.monotonic() - t0, 0.001)
+    if cpu is None or rc != 0 or rc2 != 0 or not size.strip().isdigit():
+        return None
+    return {"cpu": cpu, "mem": parse_vm_stat(vm, int(size)), "disk": 0.0,
+            "net_bps": max(0, n2[0] - n1[0]) / dt, "net_err": max(0, n2[1] - n1[1]), "err_total": n2[1]}
+
+
+def collect_mac(report):
+    mac_services(report)
+    mac_rest(report)
+
+
+def mac_services(report):
+    rc, out = run(["launchctl", "list"])
+    if rc == 0:
+        report["services"] = parse_launchctl(out)
+    else:
+        report["notes"].append("サービス一覧を取得できませんでした: " + out[:120])
+
+
+def mac_rest(report):
+    tasks = mac_launchd_tasks(_mac_dir_plists("/Library/LaunchDaemons", "*.plist")
+                              + _mac_dir_plists("/Library/LaunchAgents", "*.plist"))
+    rc, text = run(["crontab", "-l"])
+    if rc == 0:
+        tasks += parse_cron(text, "crontab")
+    report["tasks"] = tasks[:MAX_ITEMS]
+    software = []
+    import glob
+    for app in sorted(glob.glob("/Applications/*.app")):
+        try:
+            with open(os.path.join(app, "Contents", "Info.plist"), "rb") as f:
+                info = mac_app_info(f.read())
+        except OSError:
+            continue
+        if info:
+            software.append(info)
+    brew = next((b for b in ("/opt/homebrew/bin/brew", "/usr/local/bin/brew") if os.path.exists(b)), None)
+    if brew:
+        cmd = [brew, "list", "--versions"]
+        try:   # Homebrew は root での実行を拒むので、常駐（root）では、Homebrew を入れた利用者として実行する
+            import pwd
+            owner = pwd.getpwuid(os.stat(brew).st_uid).pw_name
+            if os.geteuid() == 0 and owner != "root":
+                cmd = ["sudo", "-n", "-u", owner, "-H"] + cmd
+        except (ImportError, KeyError, OSError):
+            pass
+        rc, out = run(cmd[:-2] + ["leaves"], timeout=60)   # 利用者が自分で入れたものだけ（依存ライブラリは除く）
+        names = out.split() if rc == 0 else []
+        if names:
+            rc, out = run(cmd + names, timeout=60)
+        if rc == 0:
+            software += parse_brew_versions(out if names else "")
+        else:
+            report["notes"].append("Homebrew の一覧を取得できませんでした: " + out[:120])
+    report["software"] = software[:MAX_ITEMS]
+
+
 def collect_docker(report):
     """取得に失敗したときは False を返す（常駐では、前回の一覧を使い回して、変更履歴に偽の削除・追加を出さない）。"""
     if not _which("docker"):
@@ -1110,6 +1335,9 @@ def collect_versions(report):
     if IS_WINDOWS:
         rc, out = _ps("Get-CimInstance Win32_OperatingSystem | Select-Object Caption,Version | ConvertTo-Json -Compress")
         name = parse_win_os(out) if rc == 0 else ""
+    elif IS_MAC:
+        rc, out = run(["sw_vers"], timeout=10)
+        name = parse_sw_vers(out) if rc == 0 else ""
     else:
         name = parse_os_release(_read_text("/etc/os-release", [], "os-release") or "")
         try:
@@ -1119,8 +1347,10 @@ def collect_versions(report):
             pass
     if name:
         versions.append({"kind": "os", "name": "OS", "version": name})
+    no_tools = _mac_dev_tools_missing()
     for label, cmd in RUNTIME_PROBES:
-        if _which(cmd[0]):
+        path = _which(cmd[0])
+        if path and not (no_tools and path.startswith("/usr/bin/")):
             rc, out = run(list(cmd), timeout=10, merge=True)
             ver = parse_version(out) if rc == 0 else ""
             if ver:
@@ -1148,11 +1378,18 @@ def _which(name):
     return which(name)
 
 
+def _mac_dev_tools_missing():
+    """macOS の /usr/bin にある git・python3 などは、開発ツールが無いと導入の確認画面を出すだけの見せかけ。
+    無いときは /usr/bin のものを調べない（実行すると、利用者の画面にダイアログが出る）。"""
+    return IS_MAC and run(["xcode-select", "-p"], timeout=10)[0] != 0
+
+
 def collect():
-    report = {"v": 1, "host": socket.gethostname(), "os": "windows" if IS_WINDOWS else "linux",
+    report = {"v": 1, "host": socket.gethostname(), "os": OS_NAME,
               "collected": time.time(), "notes": [], "services": [], "software": [], "tasks": [],
               "containers": [], "versions": [], "metrics": {}, "weekly": {}}
-    for label, step in (("サービス・定期処理・ソフト", collect_windows if IS_WINDOWS else collect_linux),
+    for label, step in (("サービス・定期処理・ソフト",
+                         collect_windows if IS_WINDOWS else collect_mac if IS_MAC else collect_linux),
                         ("Docker", collect_docker), ("バージョン", collect_versions), ("週1回の点検", collect_weekly),
                         ("負荷", collect_metrics)):
         try:   # どれか1つが失敗しても、ほかの項目は報告する
@@ -1169,7 +1406,11 @@ def collect():
 def local_ipv4s():
     """この機器の IPv4 アドレス（ループバックと自動割当を除く）。"""
     found = set()
-    if not IS_WINDOWS:   # Linux は、ホスト名の引き当てだと 127.0.1.1 しか返らないことがあるので ip コマンドで読む
+    if IS_MAC:
+        rc, out = run(["ifconfig"], timeout=10)
+        if rc == 0:
+            found.update(re.findall(r"\binet (\d+\.\d+\.\d+\.\d+) ", out))
+    elif not IS_WINDOWS:   # Linux は、ホスト名の引き当てだと 127.0.1.1 しか返らないことがあるので ip コマンドで読む
         rc, out = run(["ip", "-4", "-o", "addr", "show"], timeout=10)
         if rc == 0:
             found.update(re.findall(r"\binet (\d+\.\d+\.\d+\.\d+)/", out))
@@ -1257,6 +1498,13 @@ class Sampler(threading.Thread):
         prev = None
         while not self.stop_event.is_set():
             try:
+                if IS_MAC:   # macOS は、測定そのものが1〜2秒かかる（2回の読み取りの差ではなく、1回で値が出る）
+                    s = mac_sample()
+                    if s is not None:
+                        with self.lock:
+                            self.samples = (self.samples + [s])[-MAX_PENDING:]
+                    self.stop_event.wait(self.every)
+                    continue
                 cur = linux_counters()
                 if prev is not None:
                     with self.lock:
@@ -1283,7 +1531,7 @@ class SlowCache:
     def refresh(self):
         report = {"notes": [], "services": [], "software": [], "tasks": [], "containers": [], "versions": [],
                   "weekly": {}}
-        for label, step in (("定期処理・ソフト", windows_rest if IS_WINDOWS else linux_rest),
+        for label, step in (("定期処理・ソフト", windows_rest if IS_WINDOWS else mac_rest if IS_MAC else linux_rest),
                             ("バージョン", collect_versions), ("週1回の点検", collect_weekly)):
             try:
                 step(report)
@@ -1299,7 +1547,7 @@ class SlowCache:
 
 def build_report(cache, sampler=None):
     """毎分の報告。サービス・コンテナ・負荷は今測り、ほかは cache の値を使う。"""
-    report = {"v": 1, "host": socket.gethostname(), "os": "windows" if IS_WINDOWS else "linux",
+    report = {"v": 1, "host": socket.gethostname(), "os": OS_NAME,
               "collected": time.time(), "notes": [], "services": [], "software": [], "tasks": [],
               "containers": [], "versions": [], "metrics": {}, "weekly": {}}
     def docker(r):
@@ -1307,7 +1555,8 @@ def build_report(cache, sampler=None):
             r["containers"] = cache.containers
         else:
             cache.containers = r["containers"]
-    steps = [("サービス", windows_services if IS_WINDOWS else linux_services), ("Docker", docker)]
+    steps = [("サービス", windows_services if IS_WINDOWS else mac_services if IS_MAC else linux_services),
+             ("Docker", docker)]
     steps.append(("負荷", (lambda r: collect_metrics(r, samples=sampler.drain())) if sampler
                   else (lambda r: collect_metrics(r, samples=windows_samples(RESIDENT_READINGS)))
                   if IS_WINDOWS else collect_metrics))
@@ -1421,8 +1670,50 @@ def linux_units(cmd):
             % exec_start)
 
 
+MAC_PLIST = "/Library/LaunchDaemons/%s.plist" % TASK_NAME
+
+
+def mac_plist(cmd):
+    """launchd の登録。起動時に上がり、異常終了したら立て直す（二重起動で正常終了したときは再起動しない）。"""
+    import plistlib
+    return plistlib.dumps({
+        "Label": TASK_NAME, "ProgramArguments": list(cmd), "RunAtLoad": True,
+        "KeepAlive": {"SuccessfulExit": False}, "ThrottleInterval": 10,
+        "EnvironmentVariables": {"PATH": MAC_PATH},   # launchd の PATH は最小限。Homebrew で入れたものも見つけられるように
+        "StandardOutPath": "/var/log/net_agent.log", "StandardErrorPath": "/var/log/net_agent.log"})
+
+
+def install_mac(cmd):
+    if os.geteuid() != 0:
+        _say("root で実行してください（例: sudo python3 %s --install）" % os.path.abspath(__file__))
+        return 2
+    run(["launchctl", "bootout", "system/" + TASK_NAME])   # 登録済みなら外す（無くてもよい）
+    with open(MAC_PLIST, "wb") as f:
+        f.write(mac_plist(cmd))
+    os.chmod(MAC_PLIST, 0o644)   # launchd は、root 以外が書ける plist を受け付けない
+    try:
+        os.chown(MAC_PLIST, 0, 0)
+    except OSError:
+        pass
+    for args in (["launchctl", "bootstrap", "system", MAC_PLIST], ["launchctl", "enable", "system/" + TASK_NAME],
+                 ["launchctl", "kickstart", "-k", "system/" + TASK_NAME]):
+        rc, out = run(args)
+        for _ in range(5):   # bootout は完了を待たずに戻るので、直後の bootstrap は入出力エラーになることがある
+            if rc == 0 or args[1] != "bootstrap":
+                break
+            time.sleep(1)
+            rc, out = run(args)
+        if rc != 0:
+            _say("失敗: %s %s" % (" ".join(args), out.strip()))
+            return 1
+    _say("登録しました（常駐し、1分ごとに報告します）")
+    return 0
+
+
 def install(argv=()):
     cmd = self_command(argv)
+    if IS_MAC:
+        return install_mac(cmd)
     if IS_WINDOWS:
         import ctypes
         admin = bool(ctypes.windll.shell32.IsUserAnAdmin())

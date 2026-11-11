@@ -20,3 +20,8 @@ dist_next/
 build/
 *.spec
 *.exe
+
+# 配布用の一式（実行ファイルを含む）
+agent_win/
+agent_linux/
+agent_mac/
