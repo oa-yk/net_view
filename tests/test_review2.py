@@ -32,7 +32,7 @@ def test_quiet_last_week_does_not_hide_a_surge(monkeypatch, tmp_path):
     monkeypatch.setattr(agent, "collect_log_errors", lambda: {"app": 500})
     r = {"notes": []}
     agent.collect_weekly(r, path, NOW + 8 * 86400)
-    assert r["weekly"]["logs"] == [{"name": "app", "count": 500, "prev": 0}]   # 前の週は 0 件（不明ではない）
+    assert r["weekly"]["logs"] == [{"name": "app", "count": 500, "prev": 0, "sample": ""}]   # 前の週は 0 件（不明ではない）
     assert [n for n, *_ in log_surges({"weekly": r["weekly"]})] == ["app"]
 
 

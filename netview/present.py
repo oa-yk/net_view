@@ -247,8 +247,10 @@ def check_rows(d, now):
     surges = {n for n, _, _ in log_surges(d)}
     for l in d.get("weekly", {}).get("logs", []):
         prev = "前の週 %d 件" % l["prev"] if l.get("prev") is not None else "前の週は不明"
+        sample = "  ▶ 直近: %s" % l["sample"] if l.get("sample") else ""
         rows.append(("log|" + l["name"], "ログのエラー（直近7日）",
-                     "%s%s  %d 件（%s）" % ("⚠ 急増  " if l["name"] in surges else "", l["name"], l["count"], prev)))
+                     "%s%s  %d 件（%s）%s" % ("⚠ 急増  " if l["name"] in surges else "", l["name"], l["count"], prev,
+                                          sample)))
     off = d.get("clock_offset")
     if off is not None:
         rows.append(("clock", "時刻のずれ（監視PCとの差）", "%s%+.1f 秒%s" % (
@@ -285,6 +287,21 @@ def load_warnings(m):
     return out
 
 
+COMPONENT_NAME = re.compile(
+    r"Targeting Pack|\.NET Framework [\d.]+ SDK|SQL Server .*(Management Objects|管理オブジェクト|T-SQL|ScriptDom|CLR Types|"
+    r"Native Client|Command Line Utilities|Compact|LocalDB|Data Tools)|Visual Studio (Installer|Setup)|"
+    r"Application Insights|Entity Framework|Help Viewer|ヘルプ ビューアー|Compatibility (Fix )?Database|Update Health|"
+    r"SSDT|Web Deploy|Language Pack|言語パック|Version Manager|正常性チェック", re.I)
+
+
+def is_component(s):
+    """OS や開発環境に付いてくる部品（利用者が自分で選んで入れたのではないもの）。メーカーが Microsoft のものだけ。"""
+    vendor, name = (s.get("vendor") or "").lower(), s.get("name") or ""
+    if not vendor:   # メーカー不明のものは、互換性データベースだけ（利用者のソフトを隠さない）
+        return bool(re.search(r"Compatibility (Fix )?Database", name, re.I))
+    return vendor.startswith("microsoft") and bool(COMPONENT_NAME.search(name))
+
+
 def inventory_rows(inv, now, required=(), net=None):
     """一覧の行 [(種別, 識別, 必須か, 名前, 状態)]。必須の印が付いているのに報告に無いものも、外せるよう載せる。"""
     if inv is None:
@@ -308,9 +325,15 @@ def inventory_rows(inv, now, required=(), net=None):
             rows.append(("version", v["kind"] + "|" + v["name"], v["name"], v["version"]))
     rows += [("metric", key, name, state) for key, name, state in metric_rows(d.get("metrics", {}), net)]
     rows += [("check", key, name, state) for key, name, state in check_rows(d, now)]
+    parts = []   # OS・開発環境に付いてくる部品は、1行にまとめる（照合は報告の全件で行っている）
     for s in d.get("software", []):
+        if is_component(s):
+            parts.append(s["name"])
+            continue
         rows.append(("software", s["name"], s["name"], "  ".join(
             x for x in (s["version"], "/ %s" % s["vendor"] if s["vendor"] else "") if x)))
+    if parts:
+        rows.append(("software", "components", "付属・部品（%d件）" % len(parts), "、".join(parts)))
     present = {(k, key) for k, key, _, _ in rows}
     for kind, key in sorted(required):
         if (kind, key) not in present:

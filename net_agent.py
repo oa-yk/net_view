@@ -842,21 +842,44 @@ def parse_journal_errors(text):
     return counts
 
 
+LOG_SAMPLE_LEN = 200   # 発生源ごとに残す「直近のエラーの文面」の長さ
+
+
+def log_sample(text):
+    """エラーの文面から、先頭の空でない1行を、決まった長さで切ったもの。"""
+    for line in str(text or "").replace("\r", "\n").split("\n"):
+        if line.strip():
+            return line.strip()[:LOG_SAMPLE_LEN]
+    return ""
+
+
+def parse_journal_samples(text):
+    """`journalctl -p err -o short-unix` の出力 → {発生源: いちばん新しいエラーの文面}。"""
+    last = {}
+    for line in text.splitlines():
+        f = line.split(None, 3)
+        if len(f) >= 4 and re.match(r"^\d+\.\d+$", f[0]):
+            last[re.sub(r"\[\d+\]:?$|:$", "", f[2])] = log_sample(f[3])
+    return last
+
+
 def collect_log_errors():
-    """直近7日のエラーの件数（多い順に上位）{発生源: 件数}。"""
+    """直近7日のエラー（多い順に上位）{発生源: 件数、または (件数, 直近の文面)}。"""
     if IS_WINDOWS:
         rc, out = _ps("Get-WinEvent -FilterHashtable @{LogName='Application','System';Level=1,2;"
                       "StartTime=(Get-Date).AddDays(-7)} -MaxEvents 20000 -ErrorAction SilentlyContinue | "
-                      "Group-Object ProviderName | Sort-Object Count -Descending | Select-Object -First 15 Name,Count | "
+                      "Group-Object ProviderName | Sort-Object Count -Descending | Select-Object -First 15 Name,Count,"
+                      "@{n='Msg';e={($_.Group | Sort-Object TimeCreated -Descending | Select-Object -First 1).Message}} | "
                       "ConvertTo-Json -Compress")
-        return {str(g.get("Name", "")): int(g.get("Count", 0)) for g in _json_list(out)} if rc == 0 else None
+        return {str(g.get("Name", "")): (int(g.get("Count", 0)), log_sample(g.get("Msg")))
+                for g in _json_list(out)} if rc == 0 else None
     if IS_MAC:
         return None   # macOS のログ集計は未対応（注記として報告に載る）
     rc, out = run(["journalctl", "-p", "err", "-S", "-7days", "--no-pager", "-q", "-o", "short-unix"], timeout=60)
     if rc != 0:
         return None
-    counts = parse_journal_errors(out)
-    return dict(sorted(counts.items(), key=lambda kv: -kv[1])[:MAX_LOG_SOURCES])
+    counts, samples = parse_journal_errors(out), parse_journal_samples(out)
+    return {k: (v, samples.get(k, "")) for k, v in sorted(counts.items(), key=lambda kv: -kv[1])[:MAX_LOG_SOURCES]}
 
 
 MAX_LOG_SOURCES = 15   # 保存するログの発生源の数（多い順）
@@ -888,7 +911,9 @@ def collect_weekly(report, path=None, now=None):
             logs, notes = {}, ["ログのエラーを取得できませんでした（権限不足、取得に時間がかかりすぎた、またはこの OS では未対応）"]
         truncated = len(previous) >= MAX_LOG_SOURCES   # 前の週に上位だけを保存していたら、載っていない発生源は「0件」ではなく不明
         state = {"ts": now, "certs": collect_certs(), "notes": notes,
-                 "logs": [{"name": k, "count": v, "prev": previous.get(k, None if truncated or not had_previous else 0)}
+                 "logs": [{"name": k, "count": v[0] if isinstance(v, tuple) else v,
+                           "sample": v[1] if isinstance(v, tuple) else "",
+                           "prev": previous.get(k, None if truncated or not had_previous else 0)}
                           for k, v in logs.items()]}
         try:
             tmp = path + ".tmp"

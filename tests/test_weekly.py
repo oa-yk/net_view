@@ -165,14 +165,14 @@ def test_weekly_runs_once_a_week_and_keeps_the_previous_counts(monkeypatch, tmp_
     path = str(tmp_path / "w.json")
     r1 = {"notes": []}
     agent.collect_weekly(r1, path, NOW)
-    assert r1["weekly"]["logs"] == [{"name": "nginx", "count": 10, "prev": None}]   # 初回は前の週が無い
+    assert r1["weekly"]["logs"] == [{"name": "nginx", "count": 10, "prev": None, "sample": ""}]   # 初回は前の週が無い
     r2 = {"notes": []}
     agent.collect_weekly(r2, path, NOW + 3 * DAY)
     assert sorted(calls) == ["c", "l"] and r2["weekly"]["ts"] == NOW                       # 7日たつまで、同じ結果を載せ続ける
     counts["nginx"] = 40
     r3 = {"notes": []}
     agent.collect_weekly(r3, path, NOW + 8 * DAY)
-    assert r3["weekly"]["logs"] == [{"name": "nginx", "count": 40, "prev": 10}] and len(calls) == 4
+    assert r3["weekly"]["logs"] == [{"name": "nginx", "count": 40, "prev": 10, "sample": ""}] and len(calls) == 4
 
 
 def test_weekly_survives_a_broken_state_file_and_an_unwritable_folder(monkeypatch, tmp_path):
@@ -193,7 +193,7 @@ def test_receiver_accepts_only_well_formed_weekly_results():
         "ts": 1.0, "certs": [{"name": "a", "source": "s", "expires": 10}, {"name": "bad", "expires": "x"}, "z"],
         "logs": [{"name": "n", "count": 3, "prev": None}, {"name": "m", "count": True}]}})
     assert out["weekly"]["certs"] == [{"name": "a", "source": "s", "expires": 10}]
-    assert out["weekly"]["logs"] == [{"name": "n", "count": 3, "prev": None}] and out["sent"] == 5
+    assert out["weekly"]["logs"] == [{"name": "n", "count": 3, "prev": None, "sample": ""}] and out["sent"] == 5
     assert rx.sanitize({"v": 1, "weekly": "x"})["weekly"] == {"ts": None, "certs": [], "logs": []}
 
 

@@ -65,7 +65,8 @@ def _weekly(v) -> dict:
     certs = [{"name": _text(c.get("name")), "source": _text(c.get("source")), "expires": c.get("expires")}
              for c in _list(v.get("certs"))[:MAX_ITEMS] if isinstance(c, dict) and _epoch_ok(c.get("expires"))
              and isinstance(c.get("expires"), (int, float)) and not isinstance(c.get("expires"), bool)]
-    logs = [{"name": _text(l.get("name")), "count": _num(l.get("count")), "prev": _num(l.get("prev"))}
+    logs = [{"name": _text(l.get("name")), "count": _num(l.get("count")), "prev": _num(l.get("prev")),
+             "sample": _text(l.get("sample"))}
             for l in _list(v.get("logs"))[:MAX_ITEMS] if isinstance(l, dict) and _num(l.get("count")) is not None]
     ts = v.get("ts")
     return {"ts": ts if isinstance(ts, (int, float)) and not isinstance(ts, bool) and _epoch_ok(ts) else None,
