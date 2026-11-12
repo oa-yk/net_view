@@ -91,6 +91,8 @@ def sanitize(payload) -> Optional[dict]:
         for k in ("last_run", "next_run"):
             if not _epoch_ok(t[k]):
                 t[k] = ""
+        if t["result"] == "fail" and t["detail"].upper() == "0X800710E0":
+            t["result"], t["detail"] = "running", ""   # 動いている最中の再起動が断られただけ（常駐の見張りの正常な動き）
     return out
 
 
