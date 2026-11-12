@@ -133,6 +133,7 @@ def parse_win_services(text, windir=None):
 
 WIN_RESULT_RUNNING = 0x41301
 WIN_RESULT_NEVER = 0x41303
+WIN_RESULT_REFUSED = 0x800710E0   # 「管理者または操作者が要求を拒否しました」。多重起動を無視する設定のとき、2つ目の起動で出る
 WIN_PERIOD_DAYS = {"Daily": 1, "Weekly": 7, "Monthly": 31}   # 実行の間隔が決まっている種類（「N日ごと」は :N で掛ける）
 OVERDUE_GRACE = 3 * 3600   # 予定の間隔にこれだけの余裕を足して、それでも動いていなければ「予定どおりでない」
 
@@ -158,6 +159,8 @@ def win_result(code):
         return "running", ""
     if code == WIN_RESULT_NEVER:
         return "never", ""
+    if code == WIN_RESULT_REFUSED:   # 動いている最中に再起動を求められて断った（常駐の見張りの正常な動き）
+        return "running", ""
     if 0x41300 <= code <= 0x4131F:   # SCHED_S_*（成功側の情報コード。失敗ではない）
         return "unknown", "0x%X" % code
     return "fail", "0x%X" % code

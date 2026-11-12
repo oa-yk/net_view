@@ -50,6 +50,19 @@ def test_windows_tasks_skip_known_noise():
     assert got[0]["schedule"] == "毎日・ログオン時"
 
 
+def test_a_refused_second_start_of_the_resident_watcher_is_not_a_failure():
+    # 常駐の見張りは5分ごとに起動を試み、動いている間は断られる（0x800710E0）。これを失敗にしない
+    assert agent.win_result(0x800710E0) == ("running", "")
+    assert agent.win_result(0x80070002)[0] == "fail" and agent.win_result(0x40010004) == ("fail", "0x40010004")
+    from netview import receiver as rx
+    task = {"name": "net_agent", "source": "x", "state": "Running", "result": "fail", "detail": "0x800710E0"}
+    got = rx.sanitize({"v": 1, "host": "pc", "os": "windows", "collected": time.time(), "tasks": [task]})
+    assert got["tasks"][0]["result"] == "running" and got["tasks"][0]["detail"] == ""   # 古い agent の報告でも直る
+    other = dict(task, detail="0x80070002")
+    got = rx.sanitize({"v": 1, "host": "pc", "os": "windows", "collected": time.time(), "tasks": [other]})
+    assert got["tasks"][0]["result"] == "fail"
+
+
 def test_windows_service_in_a_folder_named_windows_is_not_mistaken_for_os():
     text = json.dumps([{"Name": "Tool", "DisplayName": "Tool", "State": "Running", "StartMode": "Auto",
                         "PathName": "D:\\Tools\\Windows\\tool.exe"}])
