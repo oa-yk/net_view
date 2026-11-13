@@ -446,3 +446,10 @@ def test_format_inventory_none_stale_and_content():
     text = format_inventory((1000.0, data), 1100.0)
     assert "bad | ✕ 失敗" in text and "loop | △ 再起動を繰り返し" in text and "【無効】" in text
     assert "報告が止まっています" not in format_inventory((1000.0, data), 1100.0)
+
+
+def test_maintenance_tasks_unrelated_to_the_business_are_dropped_on_receipt():
+    tasks = [{"name": "RunVendorHelper_Daily", "overdue": "1"}, {"name": "nightly-backup", "overdue": "1"},
+             {"name": "PlatformExperienceHelper_Daily", "overdue": "1"}]
+    got = rx.sanitize({"v": 1, "host": "pc", "os": "windows", "collected": time.time(), "tasks": tasks})
+    assert [t["name"] for t in got["tasks"]] == ["RunVendorHelper_Daily", "nightly-backup"]

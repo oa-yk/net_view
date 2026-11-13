@@ -61,7 +61,8 @@ APT_LIBRARY = re.compile(
     r"|(-dev|-data|-doc|-docs|-common|-dbg)$"
     r"|^(base-files|bash|bsdutils|coreutils|dash|diffutils|efibootmgr|efivar|findutils|grep|gzip|hostname|init"
     r"|login|ncurses-base|ncurses-bin|util-linux|sed|tar|mount)$", re.I)
-WIN_NOISE_TASKS = ("googleupdate", "microsoftedgeupdate", "onedrive", "adobe acrobat update")
+WIN_NOISE_TASKS = ("googleupdate", "microsoftedgeupdate", "onedrive", "adobe acrobat update",
+                   "platformexperiencehelper")
 # Linux の OS 標準サービス。名前が短く紛れやすいものは完全一致、系統で分かるものは前方一致で外す。
 LINUX_SERVICE_NAMES = frozenset((
     "cron", "dbus", "gdm", "gdm3", "polkit", "rsyslog", "snapd", "apparmor", "irqbalance", "multipathd",

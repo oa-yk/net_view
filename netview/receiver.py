@@ -20,6 +20,9 @@ READ_DEADLINE = 10.0      # 1回の報告を読み終えるまでの総時間（
 MAX_CONNECTIONS = 8
 CONTROL = re.compile("[\x00-\x1f\x7f-\x9f  ‪-‮⁦-⁩﻿]")
 MAX_ITEMS = 300
+# 業務と関係のない保守用の定期処理（PCが止まっていただけで「予定どおりでない」と出て、本当の警告を埋もれさせる）。
+# agent 側の除外と同じ内容。古い agent の報告からも外せるよう、受け取る側でも外す
+NOISE_TASKS = ("googleupdate", "microsoftedgeupdate", "onedrive", "adobe acrobat update", "platformexperiencehelper")
 MAX_TEXT = 300
 
 # 保存する項目と、各項目で受け付ける欄（これ以外は捨てる）
@@ -88,6 +91,7 @@ def sanitize(payload) -> Optional[dict]:
     for key, fields in FIELDS.items():
         out[key] = [{f: _text(item.get(f)) for f in fields}
                     for item in _list(payload.get(key))[:MAX_ITEMS] if isinstance(item, dict)]
+    out["tasks"] = [t for t in out["tasks"] if not any(n in t["name"].lower() for n in NOISE_TASKS)]
     for t in out["tasks"]:   # 時刻は、現実の範囲の数値だけを受け付ける
         for k in ("last_run", "next_run"):
             if not _epoch_ok(t[k]):
