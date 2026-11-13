@@ -83,6 +83,7 @@ def make_win(ver):
             shutil.copyfile(prev, os.path.join(ROOT, "dist", "net_agent.prev.exe"))
         shutil.copyfile(exe, prev)
     shutil.copyfile(os.path.join(ROOT, "tools", "install_agent_win.bat"), os.path.join(folder, "install.bat"))
+    shutil.copyfile(os.path.join(ROOT, "tools", "README_agent_win.txt"), os.path.join(folder, "README.txt"))
     pack_zip(folder, os.path.join(ROOT, "agent_win", "net_agent_win.zip"))
     return folder
 
