@@ -902,9 +902,12 @@ def collect_weekly(report, path=None, now=None):
         last = 0.0
     if last > now:   # 時計が進んでいたときの値が残っていても、点検が止まり続けないように
         last = 0.0
-    if now - last >= WEEK:
-        had_previous = last > 0
-        previous = {l["name"]: l["count"] for l in state.get("logs", []) if isinstance(l, dict) and "name" in l}
+    old_logs = [l for l in state.get("logs", []) if isinstance(l, dict) and "name" in l]
+    upgrade = last > 0 and any("sample" not in l for l in old_logs)   # 文面を持たない古い形式の結果は、すぐ取り直す
+    if now - last >= WEEK or upgrade:
+        had_previous = last > 0 and not upgrade
+        previous = ({l["name"]: l["prev"] for l in old_logs if l.get("prev") is not None} if upgrade
+                    else {l["name"]: l["count"] for l in old_logs})   # 取り直しのときは、前の週の件数を引き継ぐ
         logs = collect_log_errors()
         notes = []
         if logs is None:   # 取得に失敗したときは「0件」と区別できるよう、注記を残す

@@ -257,3 +257,22 @@ def test_old_reports_without_weekly_data_show_nothing_extra():
     d = {"services": [], "tasks": [], "containers": [], "software": [], "notes": []}
     assert check_rows(d, NOW) == [] and check_warnings(d, NOW) == []
     assert inventory_alert_count(d, (), NOW) == 0
+
+
+def test_a_weekly_result_without_log_text_is_collected_again_and_keeps_the_previous_week(monkeypatch, tmp_path):
+    path = str(tmp_path / "w.json")
+    old = {"ts": NOW - 86400, "certs": [], "notes": [],
+           "logs": [{"name": "app", "count": 9, "prev": 4}, {"name": "x", "count": 1, "prev": None}]}   # 文面の欄が無い古い形式
+    with open(path, "w", encoding="utf-8") as f:
+        json.dump(old, f)
+    monkeypatch.setattr(agent, "collect_certs", lambda: [])
+    monkeypatch.setattr(agent, "collect_log_errors", lambda: {"app": (12, "boom"), "x": (2, "bang"), "new": (3, "n")})
+    r = {"notes": []}
+    agent.collect_weekly(r, path, NOW)
+    got = {l["name"]: l for l in r["weekly"]["logs"]}
+    assert got["app"]["sample"] == "boom" and got["app"]["prev"] == 4        # 前の週の件数を引き継ぐ
+    assert got["x"]["prev"] is None and got["new"]["prev"] is None           # 不明は不明のまま
+    calls = []
+    monkeypatch.setattr(agent, "collect_log_errors", lambda: calls.append(1) or {})
+    agent.collect_weekly({"notes": []}, path, NOW + 100)
+    assert calls == []                                                       # 取り直したあとは、通常どおり週1回
