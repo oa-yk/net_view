@@ -255,7 +255,7 @@ def test_summary_and_rows_for_weekly_results():
 
 def test_old_reports_without_weekly_data_show_nothing_extra():
     d = {"services": [], "tasks": [], "containers": [], "software": [], "notes": []}
-    assert check_rows(d, NOW) == [] and check_warnings(d, NOW) == []
+    assert [r[0] for r in check_rows(d, NOW)] == ["agent"] and check_warnings(d, NOW) == []   # 版の行だけ（古い版と分かる）
     assert inventory_alert_count(d, (), NOW) == 0
 
 

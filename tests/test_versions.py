@@ -149,4 +149,4 @@ def test_rows_show_versions_but_not_container_images_twice():
                               {"kind": "container", "name": "db", "version": "pg:16"}],
                  "services": [], "tasks": [], "containers": [], "software": []})
     rows = inventory_rows(inv, 2.0)
-    assert [(k, n, s) for k, _, _, n, s in rows] == [("version", "OS", "A 1")]
+    assert [(k, n, s) for k, _, _, n, s in rows if k == "version"] == [("version", "OS", "A 1")]

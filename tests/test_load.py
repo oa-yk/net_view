@@ -132,7 +132,7 @@ def test_summary_and_rows_include_load(env):
     assert "CPU の平均" in "\n".join(inventory_summary(inv, 1100.0))
     assert [k for k, *_ in inventory_rows(inv, 1100.0)][:4] == ["metric"] * 4
     old = (1000.0, {"services": [], "tasks": [], "containers": [], "software": []})   # 古い agent の報告
-    assert inventory_rows(old, 1100.0) == [] and not any("直近24時間" in s for s in inventory_summary(old, 1100.0))
+    assert [r[1] for r in inventory_rows(old, 1100.0)] == ["agent"] and not any("直近24時間" in s for s in inventory_summary(old, 1100.0))
 
 
 def test_engine_network_stats_from_the_monitors_own_records(env):

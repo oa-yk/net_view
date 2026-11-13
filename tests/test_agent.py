@@ -453,3 +453,13 @@ def test_maintenance_tasks_unrelated_to_the_business_are_dropped_on_receipt():
              {"name": "PlatformExperienceHelper_Daily", "overdue": "1"}]
     got = rx.sanitize({"v": 1, "host": "pc", "os": "windows", "collected": time.time(), "tasks": tasks})
     assert [t["name"] for t in got["tasks"]] == ["RunVendorHelper_Daily", "nightly-backup"]
+
+
+def test_the_agent_reports_its_version_and_the_screen_shows_it():
+    assert agent.AGENT_VERSION and isinstance(agent.AGENT_VERSION, str)
+    got = rx.sanitize({"v": 1, "host": "pc", "os": "windows", "collected": time.time(), "agent": "abc1234+dirty\x00"})
+    assert got["agent"] == "abc1234+dirty"
+    from netview.present import check_rows
+    assert ("agent", "エージェントの版", "abc1234+dirty") in check_rows(got, time.time())
+    old = rx.sanitize({"v": 1, "host": "pc", "os": "windows", "collected": time.time()})   # 版を報告しない古い agent
+    assert old["agent"] == "" and "古い" in dict((r[0], r[2]) for r in check_rows(old, time.time()))["agent"]

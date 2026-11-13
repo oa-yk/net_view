@@ -84,6 +84,7 @@ def sanitize(payload) -> Optional[dict]:
     if isinstance(collected, bool) or not isinstance(collected, (int, float)) or not 0 < collected < 1e11:
         collected = None   # 巨大な数値などは受け付けない
     out = {"v": 1, "host": _text(payload.get("host")), "os": _text(payload.get("os"), 20),
+           "agent": _text(payload.get("agent"), 40),   # 報告したエージェントの版（古い版は無い）
            "collected": collected, "notes": [_text(n) for n in _list(payload.get("notes"))[:20]]}
     out["metrics"] = _metrics(payload.get("metrics"))
     out["weekly"] = _weekly(payload.get("weekly"))

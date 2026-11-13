@@ -58,7 +58,8 @@ def test_old_failure_of_a_disabled_task_is_not_marked():
 
 def test_a_missing_required_item_is_a_problem_row():
     rows = inventory_rows(_inv(), NOW, {("service", "gone")})
-    assert is_problem_row(rows[0][0], rows[0][4])
+    gone = next(r for r in rows if r[1] == "gone")
+    assert is_problem_row(gone[0], gone[4])
 
 
 def test_detail_window_opens_on_the_problem_list_with_a_banner_and_problem_rows_first(receiver_env):

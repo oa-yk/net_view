@@ -20,6 +20,9 @@ import threading
 import time
 
 PORT = 47654
+# 配布物を作るとき、tools/package_agents.py がこの値をコミットの版（短い ID、未コミットの変更があれば +dirty）に置き換える。
+# 報告に載り、画面で、どの版が動いているかを確認できる
+AGENT_VERSION = "dev"
 DISCOVER = b"NETVIEW?1"
 REPLY = b"NETVIEW!1"
 MAX_ITEMS = 300
@@ -1417,7 +1420,7 @@ def _mac_dev_tools_missing():
 
 
 def collect():
-    report = {"v": 1, "host": socket.gethostname(), "os": OS_NAME,
+    report = {"v": 1, "agent": AGENT_VERSION, "host": socket.gethostname(), "os": OS_NAME,
               "collected": time.time(), "notes": [], "services": [], "software": [], "tasks": [],
               "containers": [], "versions": [], "metrics": {}, "weekly": {}}
     for label, step in (("サービス・定期処理・ソフト",
@@ -1579,7 +1582,7 @@ class SlowCache:
 
 def build_report(cache, sampler=None):
     """毎分の報告。サービス・コンテナ・負荷は今測り、ほかは cache の値を使う。"""
-    report = {"v": 1, "host": socket.gethostname(), "os": OS_NAME,
+    report = {"v": 1, "agent": AGENT_VERSION, "host": socket.gethostname(), "os": OS_NAME,
               "collected": time.time(), "notes": [], "services": [], "software": [], "tasks": [],
               "containers": [], "versions": [], "metrics": {}, "weekly": {}}
     def docker(r):

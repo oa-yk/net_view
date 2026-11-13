@@ -251,6 +251,7 @@ def check_rows(d, now):
         rows.append(("log|" + l["name"], "ログのエラー（直近7日）",
                      "%s%s  %d 件（%s）%s" % ("⚠ 急増  " if l["name"] in surges else "", l["name"], l["count"], prev,
                                           sample)))
+    rows.append(("agent", "エージェントの版", d.get("agent") or "不明（版を報告しない古いエージェント）"))
     off = d.get("clock_offset")
     if off is not None:
         rows.append(("clock", "時刻のずれ（監視PCとの差）", "%s%+.1f 秒%s" % (
