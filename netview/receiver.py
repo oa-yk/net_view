@@ -33,6 +33,7 @@ FIELDS = {
               "overdue"),
     "containers": ("name", "image", "status", "ports", "project"),
     "versions": ("kind", "name", "version"),
+    "libraries": ("eco", "name", "version"),
 }
 
 

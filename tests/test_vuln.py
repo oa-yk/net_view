@@ -177,3 +177,19 @@ def test_one_withdrawn_vulnerability_does_not_block_the_severity_of_the_others(t
     db.assess(LINUX)
     db.refresh_osv()
     assert db.detail == {"UBUNTU-CVE-2026-0": "unknown", "UBUNTU-CVE-2026-1": "critical"}
+
+
+def test_python_and_npm_libraries_are_looked_up_on_any_os_with_registered_names():
+    d = {"os": "windows", "versions": [], "software": [],
+         "libraries": [{"eco": "PyPI", "name": "Some_Lib.Name", "version": "1.0"},
+                       {"eco": "npm", "name": "@scope/tool", "version": "2.1.0"},
+                       {"eco": "RubyGems", "name": "x", "version": "1"}, {"eco": "npm", "name": "nov", "version": ""}]}
+    assert osv_keys(d) == [("PyPI", "some-lib-name", "1.0"), ("npm", "@scope/tool", "2.1.0")]
+    found = osv_findings(osv_keys(d), {"PyPI|some-lib-name|1.0": {"ids": ["GHSA-aaaa-bbbb-cccc"]}},
+                         {"GHSA-aaaa-bbbb-cccc": "high"})
+    assert found and "some-lib-name（PyPI）" in found[0]["text"] and "GHSA-aaaa-bbbb-cccc" in found[0]["text"]
+
+
+def test_github_advisory_severity_is_used_when_given():
+    assert osv_severity({"database_specific": {"severity": "HIGH"}}) == "high"
+    assert osv_severity({"database_specific": {"severity": "MODERATE"}}) == "medium"

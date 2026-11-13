@@ -463,3 +463,31 @@ def test_the_agent_reports_its_version_and_the_screen_shows_it():
     assert ("agent", "エージェントの版", "abc1234+dirty") in check_rows(got, time.time())
     old = rx.sanitize({"v": 1, "host": "pc", "os": "windows", "collected": time.time()})   # 版を報告しない古い agent
     assert old["agent"] == "" and "古い" in dict((r[0], r[2]) for r in check_rows(old, time.time()))["agent"]
+
+
+def test_pip_and_npm_listings_are_parsed_and_broken_output_gives_nothing():
+    assert agent.parse_pip_json('[{"name": "libx", "version": "1.2"}, {"name": "noversion"}, 5]') == [
+        {"eco": "PyPI", "name": "libx", "version": "1.2"}]
+    assert agent.parse_npm_json('{"dependencies": {"toolx": {"version": "3.0.1"}, "bad": {}}}') == [
+        {"eco": "npm", "name": "toolx", "version": "3.0.1"}]
+    for text in ("", "not json", "[]", "{}", '{"dependencies": []}', "null"):
+        assert agent.parse_pip_json(text) == [] and agent.parse_npm_json(text) == []
+
+
+def test_libraries_survive_the_receiver_and_show_as_rows():
+    from netview.present import inventory_rows
+    got = rx.sanitize({"v": 1, "host": "pc", "os": "linux", "collected": time.time(),
+                       "libraries": [{"eco": "PyPI", "name": "libx", "version": "1.2", "extra": "x"}, "junk"]})
+    assert got["libraries"] == [{"eco": "PyPI", "name": "libx", "version": "1.2"}]
+    rows = inventory_rows((1.0, dict(got, services=[], tasks=[], containers=[], software=[], notes=[])), 2.0)
+    assert ("software", "[PyPI] libx", "1.2") in [(r[0], r[3], r[4]) for r in rows]
+
+
+def test_a_failing_library_listing_is_noted_not_silently_dropped(monkeypatch):
+    monkeypatch.setattr("shutil.which", lambda n: "/usr/bin/" + n if n in ("python3", "npm") else None)
+    out = {"python3": (0, '[{"name": "libx", "version": "1.0"}]'), "npm": (1, "boom")}
+    monkeypatch.setattr(agent, "run", lambda cmd, timeout=40, merge=False: out[cmd[0].rsplit("/", 1)[1]])
+    r = {"notes": []}
+    agent.collect_libraries(r)
+    assert r["libraries"] == [{"eco": "PyPI", "name": "libx", "version": "1.0"}]
+    assert r["notes"] == ["ライブラリの一覧を取得できませんでした（npm）"]

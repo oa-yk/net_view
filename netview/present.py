@@ -335,6 +335,8 @@ def inventory_rows(inv, now, required=(), net=None):
             x for x in (s["version"], "/ %s" % s["vendor"] if s["vendor"] else "") if x)))
     if parts:
         rows.append(("software", "components", "付属・部品（%d件）" % len(parts), "、".join(parts)))
+    for lib in d.get("libraries", []):
+        rows.append(("software", "lib|%s|%s" % (lib["eco"], lib["name"]), "[%s] %s" % (lib["eco"], lib["name"]), lib["version"]))
     present = {(k, key) for k, key, _, _ in rows}
     for kind, key in sorted(required):
         if (kind, key) not in present:

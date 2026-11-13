@@ -143,11 +143,18 @@ def osv_ecosystem(d):
 
 def osv_keys(d):
     """版ごとの照合に使う [(体系, パッケージ名, 版)]。Linux の deb パッケージだけ（版の書式が決まっているため）。"""
+    out = [(l["eco"], osv_lib_name(l["eco"], l["name"]), l["version"]) for l in d.get("libraries", [])
+           if l.get("eco") in ("PyPI", "npm") and l.get("name") and l.get("version")]
     eco = osv_ecosystem(d)
-    if not eco:
-        return []
-    return [(eco, s["name"], s["version"]) for s in d.get("software", [])
-            if s.get("name") and s.get("version") and re.match(r"^[a-z0-9][a-z0-9+.\-]*$", s["name"])]
+    if eco:
+        out += [(eco, s["name"], s["version"]) for s in d.get("software", [])
+                if s.get("name") and s.get("version") and re.match(r"^[a-z0-9][a-z0-9+.\-]*$", s["name"])]
+    return out
+
+
+def osv_lib_name(eco, name):
+    """OSV.dev の登録名に揃える（PyPI は小文字で、区切りは - に統一）。"""
+    return re.sub(r"[-_.]+", "-", name).lower() if eco == "PyPI" else name
 
 
 def osv_key(k):
@@ -178,6 +185,9 @@ def cvss3_score(vector):
 def osv_severity(vuln):
     """脆弱性の詳細から重大度（critical / high / medium / low / unknown）。配布元の評価があればそれ、なければ CVSS から。"""
     best = None
+    given = ((vuln.get("database_specific") or {}).get("severity") if isinstance(vuln, dict) else None)
+    if isinstance(given, str) and given.lower() in ("critical", "high", "moderate", "medium", "low"):
+        return {"moderate": "medium"}.get(given.lower(), given.lower())   # GitHub の評価（GHSA）
     for s in vuln.get("severity", []) if isinstance(vuln, dict) else []:
         if not isinstance(s, dict):
             continue
@@ -204,9 +214,10 @@ def osv_findings(keys, osv, detail):
         high = [i for i in ids if detail.get(i) in ("critical", "high")]
         if high:
             shown = "、".join(i.replace("UBUNTU-", "").replace("DEBIAN-", "") for i in high[:3])
+            label = "%s（%s）" % (k[1], k[0]) if k[0] in ("PyPI", "npm") else k[1]
             out.append({"kind": "osv", "level": "soon", "name": k[1], "version": k[2],
                         "text": "%s（版 %s）: 重大度が高い既知の脆弱性が %d 件あります（%s%s）。パッケージの更新で直るか確認してください" % (
-                            k[1], k[2], len(high), shown, " ほか%d件" % (len(high) - 3) if len(high) > 3 else "")})
+                            label, k[2], len(high), shown, " ほか%d件" % (len(high) - 3) if len(high) > 3 else "")})
         else:
             minor += 1
     if minor:

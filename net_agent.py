@@ -1419,19 +1419,62 @@ def _mac_dev_tools_missing():
     return IS_MAC and run(["xcode-select", "-p"], timeout=10)[0] != 0
 
 
+def parse_pip_json(text):
+    """`pip list --format=json` の出力 → [{"eco": "PyPI", "name", "version"}]。"""
+    try:
+        data = json.loads(text)
+    except ValueError:
+        return []
+    return [{"eco": "PyPI", "name": str(p.get("name", "")), "version": str(p.get("version", ""))}
+            for p in data if isinstance(p, dict) and p.get("name") and p.get("version")] if isinstance(data, list) else []
+
+
+def parse_npm_json(text):
+    """`npm ls -g --json --depth=0` の出力 → [{"eco": "npm", "name", "version"}]。"""
+    try:
+        deps = json.loads(text).get("dependencies", {})
+    except (ValueError, AttributeError):
+        return []
+    return [{"eco": "npm", "name": str(n), "version": str(v.get("version", ""))}
+            for n, v in deps.items() if isinstance(v, dict) and v.get("version")] if isinstance(deps, dict) else []
+
+
+def collect_libraries(report):
+    """この機器に入っている Python・npm（全体に入れたもの）のライブラリ。PATH から見つかるものだけ（仮想環境の中は対象外）。"""
+    from shutil import which
+    found, seen = [], set()
+    pythons = [[which(n), "-m", "pip", "list", "--format=json", "--disable-pip-version-check"]
+               for n in ("python3", "python") if which(n) and "WindowsApps" not in which(n)]   # Store の見せかけは除く
+    if IS_WINDOWS and which("py"):
+        pythons.append([which("py"), "-3", "-m", "pip", "list", "--format=json", "--disable-pip-version-check"])
+    cmds = [(c, parse_pip_json) for c in pythons]
+    if which("npm"):
+        cmds.append(([which("npm"), "ls", "-g", "--json", "--depth=0"], parse_npm_json))
+    for cmd, parse in cmds:
+        rc, out = run(cmd, timeout=60)
+        if rc != 0:   # 取れなかったことを黙らない（黙ると、ライブラリが消えて、脆弱性の警告も消える）
+            report["notes"].append("ライブラリの一覧を取得できませんでした（%s）" % os.path.basename(cmd[0]))
+        for lib in parse(out) if rc == 0 else []:
+            key = (lib["eco"], lib["name"].lower(), lib["version"])
+            if key not in seen:
+                seen.add(key)
+                found.append(lib)
+    report["libraries"] = sorted(found, key=lambda x: (x["eco"], x["name"].lower()))[:MAX_ITEMS]
+
+
 def collect():
     report = {"v": 1, "agent": AGENT_VERSION, "host": socket.gethostname(), "os": OS_NAME,
               "collected": time.time(), "notes": [], "services": [], "software": [], "tasks": [],
-              "containers": [], "versions": [], "metrics": {}, "weekly": {}}
+              "containers": [], "versions": [], "libraries": [], "metrics": {}, "weekly": {}}
     for label, step in (("サービス・定期処理・ソフト",
                          collect_windows if IS_WINDOWS else collect_mac if IS_MAC else collect_linux),
-                        ("Docker", collect_docker), ("バージョン", collect_versions), ("週1回の点検", collect_weekly),
-                        ("負荷", collect_metrics)):
+                        ("Docker", collect_docker), ("バージョン", collect_versions), ("ライブラリ", collect_libraries),
+                        ("週1回の点検", collect_weekly), ("負荷", collect_metrics)):
         try:   # どれか1つが失敗しても、ほかの項目は報告する
             step(report)
         except Exception as e:
             report["notes"].append("%sを取得できませんでした: %s" % (label, str(e)[:100]))
-    for key in ("services", "software", "tasks", "containers"):
+    for key in ("services", "software", "tasks", "containers", "libraries"):
         if len(report[key]) >= MAX_ITEMS:   # 打ち切ったことを黙っていない
             report["notes"].append("%s が多いため、先頭の %d 件だけを報告しています" % (key, MAX_ITEMS))
     return clean_all(report)
@@ -1561,13 +1604,14 @@ class SlowCache:
     def __init__(self):
         self.lock = threading.Lock()
         self.containers = []   # 直近に取得できたコンテナの一覧
-        self.data = {"tasks": [], "software": [], "versions": [], "weekly": {}, "notes": []}
+        self.data = {"tasks": [], "software": [], "versions": [], "libraries": [], "weekly": {}, "notes": []}
 
     def refresh(self):
         report = {"notes": [], "services": [], "software": [], "tasks": [], "containers": [], "versions": [],
-                  "weekly": {}}
+                  "libraries": [], "weekly": {}}
         for label, step in (("定期処理・ソフト", windows_rest if IS_WINDOWS else mac_rest if IS_MAC else linux_rest),
-                            ("バージョン", collect_versions), ("週1回の点検", collect_weekly)):
+                            ("バージョン", collect_versions), ("ライブラリ", collect_libraries),
+                            ("週1回の点検", collect_weekly)):
             try:
                 step(report)
             except Exception as e:
@@ -1584,7 +1628,7 @@ def build_report(cache, sampler=None):
     """毎分の報告。サービス・コンテナ・負荷は今測り、ほかは cache の値を使う。"""
     report = {"v": 1, "agent": AGENT_VERSION, "host": socket.gethostname(), "os": OS_NAME,
               "collected": time.time(), "notes": [], "services": [], "software": [], "tasks": [],
-              "containers": [], "versions": [], "metrics": {}, "weekly": {}}
+              "containers": [], "versions": [], "libraries": [], "metrics": {}, "weekly": {}}
     def docker(r):
         if collect_docker(r) is False:   # 一時的な失敗。前回の一覧を使う（無かったことにしない）
             r["containers"] = cache.containers
@@ -1601,7 +1645,7 @@ def build_report(cache, sampler=None):
         except Exception as e:
             report["notes"].append("%sを取得できませんでした: %s" % (label, str(e)[:100]))
     slow = cache.get()
-    for key in ("tasks", "software", "weekly"):
+    for key in ("tasks", "software", "libraries", "weekly"):
         report[key] = slow[key]
     report["notes"] += slow["notes"]
     report["versions"] = (slow["versions"] + container_versions(report["containers"]))[:MAX_ITEMS]

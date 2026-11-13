@@ -75,7 +75,7 @@ def test_report_uses_fresh_fast_items_and_cached_slow_items(monkeypatch):
     cache = agent.SlowCache()
     cache.data = {"tasks": [{"name": "t"}], "software": [{"name": "s", "version": "1", "vendor": ""}],
                   "versions": [{"kind": "os", "name": "OS", "version": "A"}], "weekly": {"ts": 1.0},
-                  "notes": ["cached note"]}
+                  "libraries": [], "notes": ["cached note"]}
     one = agent.build_report(cache)
     two = agent.build_report(cache)
     for r in (one, two):
