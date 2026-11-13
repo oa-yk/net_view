@@ -7,10 +7,12 @@
 """
 import datetime
 import json
+import math
 import os
 import re
 import threading
 import time
+import urllib.error
 import urllib.request
 
 KEV_URL = "https://www.cisa.gov/sites/default/files/feeds/known_exploited_vulnerabilities.json"
@@ -19,6 +21,12 @@ REFRESH_AFTER = 24 * 3600
 KEV_RECENT_DAYS = 120    # この期間に追加された脆弱性だけを示す（古いものまで出すと、見る気がなくなる）
 EOL_SOON_DAYS = 180
 FETCH_TIMEOUT = 20
+OSV_QUERY_URL = "https://api.osv.dev/v1/querybatch"
+OSV_VULN_URL = "https://api.osv.dev/v1/vulns/%s"
+OSV_STALE = 24 * 3600     # 同じ（パッケージ, 版）は、1日に1回だけ問い合わせる
+OSV_BATCH = 100           # 1回の問い合わせに入れる件数
+OSV_KEEP = 30 * 24 * 3600   # 見なくなった結果を残す期間
+OSV_DETAIL_MAX = 150      # 1回の更新で、重大度を調べに行く脆弱性の数（残りは次の回）
 
 # 導入ソフト・ミドルの名前に含まれる語（単語単位） → endoflife.date の製品名
 EOL_PRODUCTS = {
@@ -116,6 +124,97 @@ def eol_findings(entries, eol_data, today):
     return out
 
 
+def osv_ecosystem(d):
+    """報告から、OSV.dev のパッケージ体系の名前（Ubuntu:24.04:LTS、Debian:12）。分からなければ None。"""
+    if d.get("os") != "linux":
+        return None
+    for v in d.get("versions", []):
+        if v.get("kind") != "os":
+            continue
+        text = (v.get("version") or "").split(" (kernel")[0]
+        m = re.match(r"Ubuntu (\d+\.\d+)", text)
+        if m:
+            return "Ubuntu:%s%s" % (m.group(1), ":LTS" if "LTS" in text else "")
+        m = re.match(r"Debian\D*(\d+)", text)
+        if m:
+            return "Debian:" + m.group(1)
+    return None
+
+
+def osv_keys(d):
+    """版ごとの照合に使う [(体系, パッケージ名, 版)]。Linux の deb パッケージだけ（版の書式が決まっているため）。"""
+    eco = osv_ecosystem(d)
+    if not eco:
+        return []
+    return [(eco, s["name"], s["version"]) for s in d.get("software", [])
+            if s.get("name") and s.get("version") and re.match(r"^[a-z0-9][a-z0-9+.\-]*$", s["name"])]
+
+
+def osv_key(k):
+    return "|".join(k)
+
+
+CVSS3_WEIGHTS = {"AV": {"N": .85, "A": .62, "L": .55, "P": .2}, "AC": {"L": .77, "H": .44},
+                 "UI": {"N": .85, "R": .62}, "CIA": {"H": .56, "L": .22, "N": 0.0}}
+
+
+def cvss3_score(vector):
+    """CVSS v3 の基本評価値（0〜10）。読めなければ None。"""
+    try:
+        m = dict(p.split(":") for p in vector.split("/")[1:])
+        scope_changed = m["S"] == "C"
+        pr = {"N": .85, "L": .68 if scope_changed else .62, "H": .5 if scope_changed else .27}[m["PR"]]
+        iss = 1 - (1 - CVSS3_WEIGHTS["CIA"][m["C"]]) * (1 - CVSS3_WEIGHTS["CIA"][m["I"]]) * (1 - CVSS3_WEIGHTS["CIA"][m["A"]])
+        impact = 7.52 * (iss - .029) - 3.25 * (iss - .02) ** 15 if scope_changed else 6.42 * iss
+        expl = 8.22 * CVSS3_WEIGHTS["AV"][m["AV"]] * CVSS3_WEIGHTS["AC"][m["AC"]] * pr * CVSS3_WEIGHTS["UI"][m["UI"]]
+    except (KeyError, ValueError, AttributeError):
+        return None
+    if impact <= 0:
+        return 0.0
+    total = min((impact + expl) * (1.08 if scope_changed else 1), 10)
+    return math.ceil(round(total * 10, 6)) / 10
+
+
+def osv_severity(vuln):
+    """脆弱性の詳細から重大度（critical / high / medium / low / unknown）。配布元の評価があればそれ、なければ CVSS から。"""
+    best = None
+    for s in vuln.get("severity", []) if isinstance(vuln, dict) else []:
+        if not isinstance(s, dict):
+            continue
+        score = str(s.get("score", ""))
+        if score.lower() in ("critical", "high", "medium", "low"):
+            return score.lower()
+        v = cvss3_score(score) if score.startswith("CVSS:3") else None
+        if v is not None and (best is None or v > best):
+            best = v
+    if best is None:
+        return "unknown"
+    return "critical" if best >= 9 else "high" if best >= 7 else "medium" if best >= 4 else "low"
+
+
+def osv_findings(keys, osv, detail):
+    """keys: [(体系, 名前, 版)]。osv: {キー: {"ids": [...]}}、detail: {脆弱性ID: 重大度}。
+    重大・高のものがあるパッケージは1件ずつ、中・低だけのものは1行にまとめる。"""
+    out, minor = [], 0
+    for k in keys:
+        hit = osv.get(osv_key(k))
+        if not hit or not hit.get("ids"):
+            continue
+        ids = hit["ids"]
+        high = [i for i in ids if detail.get(i) in ("critical", "high")]
+        if high:
+            shown = "、".join(i.replace("UBUNTU-", "").replace("DEBIAN-", "") for i in high[:3])
+            out.append({"kind": "osv", "level": "soon", "name": k[1], "version": k[2],
+                        "text": "%s（版 %s）: 重大度が高い既知の脆弱性が %d 件あります（%s%s）。パッケージの更新で直るか確認してください" % (
+                            k[1], k[2], len(high), shown, " ほか%d件" % (len(high) - 3) if len(high) > 3 else "")})
+        else:
+            minor += 1
+    if minor:
+        out.append({"kind": "osv", "level": "info", "name": "osv", "version": None,
+                    "text": "%d 個のパッケージに、重大度が中・低（または未確認）の既知の脆弱性があります" % minor})
+    return out
+
+
 def kev_findings(entries, kev, today):
     """製品名が一致した、最近追加された悪用済みの脆弱性。一致=該当ではない（版の確認が必要）。"""
     recent = []
@@ -168,12 +267,16 @@ def entries_of(d):
 class VulnDb:
     """保存済みの KEV と EOL のデータ。assess は通信しない。"""
 
-    def __init__(self, base_dir, clock=time.time, fetch=None):
+    def __init__(self, base_dir, clock=time.time, fetch=None, post=None):
         self.dir = base_dir
         self.clock = clock
         self.fetch = fetch or self._http
+        self.post = post or self._http_post
         self.kev = []
         self.eol = {}
+        self.osv = {}       # 版ごとの照合の結果 {キー: {"ids": [...], "ts": 取得時刻}}
+        self.detail = {}    # 脆弱性ID → 重大度
+        self.wanted = {}    # 照合したいキー（報告から集める）
         self.updated = None
         self._stop = threading.Event()
         self.load()
@@ -181,6 +284,13 @@ class VulnDb:
     @staticmethod
     def _http(url):
         req = urllib.request.Request(url, headers={"User-Agent": "net_view"})
+        with urllib.request.urlopen(req, timeout=FETCH_TIMEOUT) as r:
+            return json.loads(r.read().decode("utf-8"))
+
+    @staticmethod
+    def _http_post(url, payload):
+        req = urllib.request.Request(url, data=json.dumps(payload).encode("utf-8"),
+                                     headers={"User-Agent": "net_view", "Content-Type": "application/json"})
         with urllib.request.urlopen(req, timeout=FETCH_TIMEOUT) as r:
             return json.loads(r.read().decode("utf-8"))
 
@@ -192,6 +302,7 @@ class VulnDb:
             with open(self._path("vuln_cache.json"), encoding="utf-8") as f:
                 c = json.load(f)
             self.kev, self.eol, self.updated = c.get("kev", []), c.get("eol", {}), c.get("updated")
+            self.osv, self.detail = c.get("osv", {}), c.get("detail", {})
         except (OSError, ValueError):
             pass
 
@@ -217,11 +328,51 @@ class VulnDb:
                 pass
         if ok:
             self.updated = self.clock()
-            tmp = self._path("vuln_cache.json.tmp")
-            with open(tmp, "w", encoding="utf-8") as f:
-                json.dump({"kev": self.kev, "eol": self.eol, "updated": self.updated}, f, ensure_ascii=False)
-            os.replace(tmp, self._path("vuln_cache.json"))
+            self._save()
         return ok
+
+    def _save(self):
+        tmp = self._path("vuln_cache.json.tmp")
+        with open(tmp, "w", encoding="utf-8") as f:
+            json.dump({"kev": self.kev, "eol": self.eol, "updated": self.updated, "osv": self.osv,
+                       "detail": self.detail}, f, ensure_ascii=False)
+        os.replace(tmp, self._path("vuln_cache.json"))
+
+    def refresh_osv(self):
+        """報告から集めた（パッケージ, 版）を OSV.dev に問い合わせる。1日に1回だけ。取得できた件数を返す。"""
+        now = self.clock()
+        todo = sorted(k for k in list(self.wanted) if now - self.osv.get(k, {}).get("ts", 0) >= OSV_STALE)
+        done = 0
+        for i in range(0, len(todo), OSV_BATCH):
+            chunk = todo[i:i + OSV_BATCH]
+            queries = [{"package": {"name": k.split("|")[1], "ecosystem": k.split("|")[0]}, "version": k.split("|")[2]}
+                       for k in chunk]
+            try:
+                results = self.post(OSV_QUERY_URL, {"queries": queries}).get("results", [])
+            except Exception:
+                break   # 取れなかった分は、前の結果を残して次の回に回す
+            if len(results) != len(chunk):
+                break
+            for k, r in zip(chunk, results):
+                ids = sorted({v["id"] for v in (r or {}).get("vulns", []) if isinstance(v, dict) and v.get("id")})
+                self.osv[k] = {"ids": ids, "ts": now}
+                done += 1
+        for k in [k for k, v in self.osv.items() if now - v.get("ts", 0) > OSV_KEEP and k not in self.wanted]:
+            del self.osv[k]   # 見なくなった機器・版の結果は、残し続けない
+        need = sorted({i for k in list(self.wanted) for i in self.osv.get(k, {}).get("ids", [])
+                       if i not in self.detail})
+        for vid in need[:OSV_DETAIL_MAX]:
+            try:
+                self.detail[vid] = osv_severity(self.fetch(OSV_VULN_URL % vid))
+            except urllib.error.HTTPError as e:
+                if e.code != 404:
+                    break
+                self.detail[vid] = "unknown"   # 取り下げられた脆弱性。1件のために、残りの取得が止まらないように
+            except Exception:
+                break
+        if done or need:
+            self._save()
+        return done
 
     def assess(self, d):
         today = datetime.date.fromtimestamp(self.clock())
@@ -232,15 +383,19 @@ class VulnDb:
                 if f["level"] in ("ng", "soon") and f["name"].split()[0] not in ("ubuntu", "debian"):
                     f["level"] = "info"
                     f["text"] += "。配布元（OS）が修正を続けている場合があります"
-        return eol + kev_findings(entries, self.kev, today)
+        keys = osv_keys(d)
+        for k in keys:
+            self.wanted[osv_key(k)] = True   # 次の更新で問い合わせる（assess 自体は通信しない）
+        return eol + kev_findings(entries, self.kev, today) + osv_findings(keys, self.osv, self.detail)
 
     def start(self, interval=3600):
         def loop():
             while not self._stop.is_set():
-                try:
-                    self.refresh()
-                except Exception:
-                    pass
+                for step in (self.refresh, self.refresh_osv):
+                    try:
+                        step()
+                    except Exception:
+                        pass
                 self._stop.wait(interval)
         threading.Thread(target=loop, daemon=True).start()
 

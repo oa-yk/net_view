@@ -96,3 +96,84 @@ def test_mysql_accessories_are_not_taken_for_the_server_and_odd_cache_shapes_are
                 fetch=lambda u: {"vulnerabilities": []} if "cisa" in u else "broken")
     assert db.refresh() is False and db.eol == {}   # 形が違う取得結果は使わず、「更新した」ともしない
 
+
+
+# ---- 版ごとの照合（OSV.dev）。通信は差し替えた偽物で、名前と版は架空 ----
+from netview.vuln import cvss3_score, osv_ecosystem, osv_findings, osv_keys, osv_severity
+
+LINUX = {"os": "linux",
+         "versions": [{"kind": "os", "name": "OS", "version": "Ubuntu 24.04.4 LTS (kernel 7.0)"}],
+         "software": [{"name": "libfoo", "version": "1.2-1ubuntu1"}, {"name": "barctl", "version": "3.0-2"},
+                      {"name": "Not A Deb Name", "version": "1"}, {"name": "nover", "version": ""}]}
+
+
+def test_cvss_scores_match_the_published_calculation():
+    assert cvss3_score("CVSS:3.1/AV:N/AC:L/PR:N/UI:N/S:U/C:H/I:H/A:H") == 9.8
+    assert cvss3_score("CVSS:3.1/AV:L/AC:L/PR:L/UI:R/S:U/C:H/I:H/A:H") == 7.3
+    assert cvss3_score("CVSS:3.1/AV:N/AC:L/PR:N/UI:N/S:C/C:H/I:H/A:H") == 10.0
+    assert cvss3_score("garbage") is None
+    assert osv_severity({"severity": [{"type": "Ubuntu", "score": "medium"}]}) == "medium"
+    assert osv_severity({"severity": [{"type": "CVSS_V3", "score": "CVSS:3.1/AV:N/AC:L/PR:N/UI:N/S:U/C:H/I:H/A:H"}]}) == "critical"
+    assert osv_severity({}) == "unknown" and osv_severity({"severity": "x"}) == "unknown"
+
+
+def test_only_linux_deb_packages_with_a_version_are_looked_up_with_the_right_ecosystem():
+    assert osv_keys(LINUX) == [("Ubuntu:24.04:LTS", "libfoo", "1.2-1ubuntu1"), ("Ubuntu:24.04:LTS", "barctl", "3.0-2")]
+    deb = {"os": "linux", "versions": [{"kind": "os", "name": "OS", "version": "Debian GNU/Linux 12 (bookworm)"}]}
+    assert osv_ecosystem(deb) == "Debian:12"
+    assert osv_keys({"os": "windows", "versions": LINUX["versions"], "software": LINUX["software"]}) == []
+    assert osv_keys({"os": "linux", "versions": [], "software": LINUX["software"]}) == []   # OS が分からなければ照合しない
+
+
+def test_findings_list_high_severity_ones_and_fold_the_rest_into_one_line():
+    keys = osv_keys(LINUX)
+    osv = {"Ubuntu:24.04:LTS|libfoo|1.2-1ubuntu1": {"ids": ["UBUNTU-CVE-2026-1", "UBUNTU-CVE-2026-2"]},
+           "Ubuntu:24.04:LTS|barctl|3.0-2": {"ids": ["UBUNTU-CVE-2026-3"]}}
+    found = osv_findings(keys, osv, {"UBUNTU-CVE-2026-1": "high", "UBUNTU-CVE-2026-2": "low", "UBUNTU-CVE-2026-3": "medium"})
+    assert [(f["level"], f["name"]) for f in found] == [("soon", "libfoo"), ("info", "osv")]
+    assert "CVE-2026-1" in found[0]["text"] and "UBUNTU-" not in found[0]["text"] and "1 件" in found[0]["text"]
+    assert osv_findings(keys, {}, {}) == []   # 未取得のうちは何も出さない
+
+
+def test_refresh_osv_queries_once_a_day_stores_ids_and_severity_and_survives_failures(tmp_path):
+    posts, gets, now = [], [], [1_000_000.0]
+
+    def post(url, payload):
+        posts.append(payload)
+        return {"results": [{"vulns": [{"id": "UBUNTU-CVE-2026-1"}]} if q["package"]["name"] == "libfoo" else {}
+                            for q in payload["queries"]]}
+
+    def get(url):
+        gets.append(url)
+        return {"severity": [{"type": "Ubuntu", "score": "high"}]}
+    db = VulnDb(str(tmp_path), clock=lambda: now[0], fetch=get, post=post)
+    assert db.assess(LINUX) == []                      # 問い合わせ前は何も出さず、照合したいものだけを覚える
+    assert db.refresh_osv() == 2 and len(posts) == 1 and posts[0]["queries"][0]["package"]["ecosystem"] == "Ubuntu:24.04:LTS"
+    found = [f for f in db.assess(LINUX) if f["kind"] == "osv"]
+    assert [f["name"] for f in found] == ["libfoo"] and len(gets) == 1
+    assert db.refresh_osv() == 0 and len(posts) == 1   # 同じ日には、もう問い合わせない
+    reloaded = VulnDb(str(tmp_path), clock=lambda: now[0], fetch=get, post=post)
+    assert reloaded.osv and reloaded.detail            # 保存して、再起動しても残る
+    now[0] += 2 * 86400
+
+    def broken(url, payload):
+        raise OSError("down")
+    db.post = broken
+    assert db.refresh_osv() == 0
+    assert [f["name"] for f in db.assess(LINUX) if f["kind"] == "osv"] == ["libfoo"]   # 前の結果を残す
+
+
+def test_one_withdrawn_vulnerability_does_not_block_the_severity_of_the_others(tmp_path):
+    import urllib.error
+
+    def post(url, payload):
+        return {"results": [{"vulns": [{"id": "UBUNTU-CVE-2026-0"}, {"id": "UBUNTU-CVE-2026-1"}]}] * len(payload["queries"])}
+
+    def get(url):
+        if url.endswith("CVE-2026-0"):
+            raise urllib.error.HTTPError(url, 404, "gone", {}, None)
+        return {"severity": [{"type": "Ubuntu", "score": "critical"}]}
+    db = VulnDb(str(tmp_path), clock=lambda: 1_000_000.0, fetch=get, post=post)
+    db.assess(LINUX)
+    db.refresh_osv()
+    assert db.detail == {"UBUNTU-CVE-2026-0": "unknown", "UBUNTU-CVE-2026-1": "critical"}
