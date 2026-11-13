@@ -9,6 +9,8 @@ if %errorlevel% neq 0 (
   exit /b
 )
 cd /d "%~dp0"
+rem UTF-8 so that install.log is readable in any editor (the default console code page garbles Japanese text)
+chcp 65001 >nul
 call :main > "%~dp0install.log" 2>&1
 type "%~dp0install.log"
 echo.
