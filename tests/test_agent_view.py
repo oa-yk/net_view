@@ -247,7 +247,7 @@ def test_run_publishes_the_latest_report_and_does_not_report_elsewhere(monkeypat
     monkeypatch.setattr(net_agent, "SAMPLE_EVERY", 0)
     box = {}
     stop = threading.Event()
-    t = threading.Thread(target=lambda: agent.run(port=0, access=verifier(), every=1, stop=stop, lock_port=47997,
+    t = threading.Thread(target=lambda: agent.run(port=0, access=verifier(), every=1, stop=stop, lock_port=47997, vuln_db=False,
                                                   ready=lambda web: box.update(port=web.server_address[1])), daemon=True)
     t.start()
     for _ in range(100):
@@ -336,3 +336,111 @@ def test_audience_with_odd_characters_is_refused_before_registering():
 
 def test_not_ready_page_reloads_itself():
     assert "refresh" in agent.render_page(None, NOW)
+
+
+# ---- セキュリティ（サポート終了・悪用された脆弱性との照合） -------------------------------
+def _vuln_db(tmp_path):
+    from netview import vuln
+    today = time.strftime("%Y-%m-%d")
+
+    def fetch(url):
+        if url == vuln.KEV_URL:
+            return {"vulnerabilities": [{"cveID": "CVE-0000-0001", "vendorProject": "Example", "product": "exampleapp",
+                                         "dateAdded": today}]}
+        if url.endswith("/ubuntu.json"):
+            return [{"cycle": "18.04", "eol": "2023-05-31"}]
+        return []
+    db = vuln.VulnDb(str(tmp_path), fetch=fetch)
+    assert db.refresh(force=True)
+    return db
+
+
+def _security_report():
+    return dict(REPORT, os="linux", versions=[{"kind": "os", "name": "OS", "version": "Ubuntu 18.04.6 LTS"}],
+                software=[{"name": "exampleapp", "version": "1.0"}])
+
+
+def test_security_section_orders_findings_and_says_kev_is_not_a_verdict():
+    found = [{"level": "info", "text": "KEV-TEXT"}, {"level": "ng", "text": "EOL-TEXT"}, {"level": "soon", "text": "SOON-TEXT"}]
+    page = agent.render_page(dict(REPORT, security=found, security_updated=NOW - 3600), NOW)
+    assert page.index("EOL-TEXT") < page.index("SOON-TEXT") < page.index("KEV-TEXT")
+    assert "断定するものではありません" in page and "サポート終了" in page
+
+
+def test_security_section_says_when_there_is_no_data_or_no_finding():
+    no_data = agent.render_page(dict(REPORT, security=[], security_updated=None), NOW)
+    assert "まだ取得できていません" in no_data and "問題は見つかっていません" not in no_data   # 空を「問題なし」と誤読させない
+    assert "問題は見つかっていません" in agent.render_page(dict(REPORT, security=[], security_updated=NOW), NOW)
+    assert "セキュリティ" not in agent.render_page(REPORT, NOW)                            # 照合を使わない報告には、欄を出さない
+
+
+def test_real_vuln_data_produces_an_eol_and_a_kev_finding(tmp_path):
+    db = _vuln_db(tmp_path)
+    found = db.assess(_security_report())
+    assert any(f["level"] == "ng" and "ubuntu" in f["text"].lower() for f in found)      # Ubuntu 18.04 はサポート終了
+    assert any(f["level"] == "info" and "CVE-0000-0001" in f["text"] for f in found)
+    page = agent.render_page(dict(_security_report(), security=found, security_updated=db.updated), time.time())
+    assert "サポートが終了しています" in page and "CVE-0000-0001" in page
+
+
+def test_run_attaches_the_security_result_and_stops_the_updater(monkeypatch, tmp_path):
+    import net_agent
+    db = _vuln_db(tmp_path)
+    stopped = []
+    db.stop = lambda: stopped.append(1)
+    monkeypatch.setattr(net_agent, "build_report", lambda cache, sampler=None: dict(_security_report(), collected=time.time()))
+    monkeypatch.setattr(net_agent.SlowCache, "refresh", lambda self: None)
+    monkeypatch.setattr(net_agent, "Sampler", lambda stop: type("S", (), {"start": lambda self: None})())
+    monkeypatch.setattr(net_agent, "SAMPLE_EVERY", 0)
+    box, stop = {}, threading.Event()
+    t = threading.Thread(target=lambda: agent.run(port=0, access=None, every=1, stop=stop, lock_port=47996, vuln_db=db,
+                                                  ready=lambda web: box.update(port=web.server_address[1])), daemon=True)
+    t.start()
+    for _ in range(100):
+        if "port" in box:
+            break
+        time.sleep(0.05)
+    for _ in range(100):
+        code, body, _h = _get(box["port"])
+        if code == 200:
+            break
+        time.sleep(0.05)
+    stop.set()
+    t.join(5)
+    assert code == 200 and "CVE-0000-0001" in body and "サポートが終了しています" in body
+    assert stopped == [1]
+
+
+def test_a_failing_vuln_check_does_not_stop_the_page(monkeypatch):
+    import net_agent
+
+    class Broken:
+        updated = NOW
+
+        def assess(self, report):
+            raise RuntimeError("boom")
+    monkeypatch.setattr(net_agent, "build_report", lambda cache, sampler=None: dict(REPORT, collected=time.time()))
+    monkeypatch.setattr(net_agent.SlowCache, "refresh", lambda self: None)
+    monkeypatch.setattr(net_agent, "Sampler", lambda stop: type("S", (), {"start": lambda self: None})())
+    monkeypatch.setattr(net_agent, "SAMPLE_EVERY", 0)
+    box, stop = {}, threading.Event()
+    t = threading.Thread(target=lambda: agent.run(port=0, access=None, every=1, stop=stop, lock_port=47995, vuln_db=Broken(),
+                                                  ready=lambda web: box.update(port=web.server_address[1])), daemon=True)
+    t.start()
+    for _ in range(100):
+        if "port" in box:
+            break
+        time.sleep(0.05)
+    for _ in range(100):
+        code, body, _h = _get(box["port"])
+        if code == 200:
+            break
+        time.sleep(0.05)
+    stop.set()
+    t.join(5)
+    assert code == 200 and "host-a" in body
+
+
+def test_tests_never_reach_the_network_or_leave_the_cache_in_the_repo():
+    here = os.path.dirname(os.path.abspath(agent.__file__))
+    assert not os.path.exists(os.path.join(here, "vuln_cache.json"))

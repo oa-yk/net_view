@@ -13,6 +13,9 @@ web_password.txt
 smtp_password.txt
 openai_key.txt
 notify_state.json
+vuln_cache.json
+net_agent_metrics.json
+net_agent_weekly.json
 
 # ビルド成果物
 dist/

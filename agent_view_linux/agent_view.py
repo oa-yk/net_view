@@ -21,6 +21,13 @@ for _p in (os.path.dirname(HERE), HERE):   # 配った先（同じフォルダ�
     if os.path.exists(os.path.join(_p, "net_agent.py")) and _p not in sys.path:
         sys.path.insert(0, _p)
 import net_agent as agent   # noqa: E402  収集の部品（サービス・負荷・定期処理など）
+try:   # サポート終了・悪用された脆弱性との照合。リポジトリでは netview/vuln.py、配った先では同じフォルダの vuln.py
+    from netview import vuln
+except ImportError:
+    try:
+        import vuln
+    except ImportError:
+        vuln = None
 
 # ---- この機器だけの画面（Cloudflare Tunnel の背後に置く前提） -------------------------------
 WEB_PORT = 47656   # 画面のポート（127.0.0.1 のみ）
@@ -74,6 +81,22 @@ def _table(head, rows, empty="なし"):
         "".join("<tr>%s</tr>" % "".join(cell(c) for c in r) for r in rows))
 
 
+def security_section(report, now):
+    """サポート終了・悪用された脆弱性との照合結果。照合のデータが無いときは、照合できていないことを示す。"""
+    found = [f for f in report.get("security") or [] if isinstance(f, dict)]
+    updated = report.get("security_updated")
+    head = "<h2>セキュリティ（サポート終了・悪用された脆弱性）</h2>"
+    if not updated:
+        return head + "<p class=warn>照合のデータをまだ取得できていません（サーバから endoflife.date と cisa.gov への HTTPS が通るか確認してください）。</p>"
+    rows = [(("サポート終了" if f.get("level") == "ng" else "まもなく終了" if f.get("level") == "soon" else "要確認",
+              "bad" if f.get("level") == "ng" else "warn" if f.get("level") == "soon" else ""), f.get("text", "")) for f in found]
+    order = {"サポート終了": 0, "まもなく終了": 1, "要確認": 2}
+    rows.sort(key=lambda r: order[r[0][0]])
+    body = _table(("区分", "内容"), rows, "該当なし") if rows else "<p>問題は見つかっていません。</p>"
+    return head + body + "<p class=dim>照合データの取得: %s（%s）。「要確認」は製品名が一致しただけで、該当すると断定するものではありません。</p>" % (
+        _h(_when(updated)), _h(_ago(updated, now)))
+
+
 def render_page(report, now=None):
     """報告（build_report の結果）をこの機器だけの HTML にする。値は全て escape する。"""
     now = time.time() if now is None else now
@@ -88,6 +111,8 @@ def render_page(report, now=None):
         parts.append("<p class=bad>測定が %s から更新されていません。エージェントが止まっている可能性があります。</p>" % _h(ago))
     for n in report.get("notes") or []:
         parts.append("<p class=warn>%s</p>" % _h(n))
+    if "security" in report:
+        parts.append(security_section(report, now))
 
     def pct(k):
         return "%s%%" % m[k] if k in m else "-"
@@ -327,8 +352,10 @@ UNIT = "agent_view"
 
 
 def run(port=WEB_PORT, access=None, every=agent.FAST_EVERY, slow=agent.SLOW_EVERY, stop=None, lock_port=LOCK_PORT,
-        ready=None):
-    """画面を出し、every 秒ごとに測り直す。stop が立つまで戻らない。ready: 待ち受けを始めた画面の server を受け取る（テスト用）。"""
+        ready=None, vuln_db=None):
+    """画面を出し、every 秒ごとに測り直す。stop が立つまで戻らない。ready: 待ち受けを始めた画面の server を受け取る（テスト用）。
+    vuln_db: 脆弱性の照合データ（省くと、このフォルダに保存して1日1回取得する。vuln.py が無いときは照合しない）。
+    False を渡すと照合しない（外部へ通信しない。テスト用）。"""
     stop = stop or threading.Event()
     lock = agent.single_instance(lock_port)
     if lock is None:
@@ -351,6 +378,11 @@ def run(port=WEB_PORT, access=None, every=agent.FAST_EVERY, slow=agent.SLOW_EVER
     agent._say("画面: http://127.0.0.1:%d/%s" % (web.server_address[1], "" if access else "（Access の確認なし）"))
     if ready:
         ready(web)
+    if vuln_db is None and vuln is not None:
+        vuln_db = vuln.VulnDb(HERE)
+        vuln_db.start()   # 1日1回、取得して保存する（失敗しても前の内容を残し、次の周期で再試行）
+    elif vuln_db is False:
+        vuln_db = None
     cache, sampler = agent.SlowCache(), None
     if not agent.IS_WINDOWS:
         sampler = agent.Sampler(stop)
@@ -366,7 +398,14 @@ def run(port=WEB_PORT, access=None, every=agent.FAST_EVERY, slow=agent.SLOW_EVER
     due = time.monotonic()
     while not stop.is_set():
         try:
-            latest.set(agent.build_report(cache, sampler))
+            report = agent.build_report(cache, sampler)
+            if vuln_db is not None:
+                try:   # 照合の不具合で、画面の更新を止めない
+                    report["security"] = vuln_db.assess(report)
+                    report["security_updated"] = vuln_db.updated
+                except Exception:
+                    pass
+            latest.set(report)
             last["msg"] = None
         except Exception as e:
             msg = "測定できませんでした: %s" % e
@@ -377,6 +416,8 @@ def run(port=WEB_PORT, access=None, every=agent.FAST_EVERY, slow=agent.SLOW_EVER
         if due < time.monotonic():   # 処理が周期より長引いたときは、遅れを引きずらない
             due = time.monotonic() + 1
         stop.wait(max(0.0, due - time.monotonic()))
+    if vuln_db is not None and hasattr(vuln_db, "stop"):
+        vuln_db.stop()
     return 0
 
 
