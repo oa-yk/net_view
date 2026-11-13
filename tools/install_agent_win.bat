@@ -20,8 +20,20 @@ exit /b
 set "DEST=%ProgramData%\net_agent"
 if not exist "%~dp0net_agent.exe" goto :noexe
 if not exist "%DEST%" mkdir "%DEST%"
-copy /y "%~dp0net_agent.exe" "%DEST%\net_agent.exe"
-if errorlevel 1 goto :copyfail
+rem stop an older resident net_agent first (a running exe cannot be overwritten)
+schtasks /End /TN net_agent >nul 2>&1
+taskkill /f /im net_agent.exe >nul 2>&1
+set "TRIES=0"
+:trycopy
+copy /y "%~dp0net_agent.exe" "%DEST%\net_agent.exe" >nul 2>&1
+if not errorlevel 1 goto :copied
+set /a TRIES+=1
+if %TRIES% geq 6 goto :copyfail
+taskkill /f /im net_agent.exe >nul 2>&1
+ping -n 3 127.0.0.1 >nul
+goto :trycopy
+:copied
+echo copied net_agent.exe to %DEST%
 set "MON="
 if exist "%~dp0monitor.txt" set /p MON=<"%~dp0monitor.txt"
 if defined MON goto :withmon
