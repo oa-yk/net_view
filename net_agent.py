@@ -789,7 +789,7 @@ def probe_tls(port, timeout=2.0, host="127.0.0.1"):
         with socket.create_connection((host, port), timeout) as s:
             with ctx.wrap_socket(s, server_hostname="localhost") as t:
                 return t.getpeercert(binary_form=True)
-    except (OSError, ValueError):   # ssl.SSLError は OSError の仲間
+    except (OSError, ValueError, LookupError):   # ssl.SSLError は OSError の仲間。LookupError は、組み込み版で idna の符号化が無いとき
         return None
 
 
