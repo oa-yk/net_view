@@ -64,6 +64,30 @@ def test_page_never_puts_device_text_into_html():
         assert bad not in PAGE
 
 
+def test_detail_tabs_cover_every_item_kind_and_keep_libraries_apart():
+    from netview.present import ITEM_LABEL
+    import re
+    group_kinds = set(re.findall(r'\["(\w+)", "[^"]+"\]', PAGE.split("const GROUPS = ")[1].split("];")[0]))
+    assert set(ITEM_LABEL) - {"software"} <= group_kinds    # 種別が増えても、行が見えなくなることはない（無いものは「その他」へ）
+    assert "lib" in group_kinds and 'startsWith("lib|")' in PAGE
+
+
+def test_page_script_is_valid_javascript():
+    import re
+    import shutil
+    import tempfile
+    node = shutil.which("node")
+    if not node:
+        pytest.skip("node が無い")
+    js = re.search(r"<script>(.*)</script>", PAGE, re.S).group(1)
+    with tempfile.TemporaryDirectory() as d:
+        path = os.path.join(d, "page.js")
+        with open(path, "w", encoding="utf-8") as f:
+            f.write(js)
+        r = subprocess.run([node, "--check", path], capture_output=True, text=True)
+    assert r.returncode == 0, r.stderr
+
+
 def test_linux_network_is_read_from_ip_command():
     addr = ("1: lo    inet 127.0.0.1/8 scope host lo\n"
             "2: eth0    inet 192.0.2.53/24 brd 192.0.2.255 scope global eth0\n"

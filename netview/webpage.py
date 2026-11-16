@@ -243,11 +243,21 @@ async function openDetail(mac) {
   const onKey = e => { if (e.key === "Escape") close(); };
   document.addEventListener("keydown", onKey);
   const panes = {};
-  const names = [["main", "概要"], ["run", "動作しているもの" + (d.warns.length ? " ⚠" + d.warns.length : "")], ["chg", "変更履歴"], ["hist", "応答の履歴"]];
+  // 種別ごとのタブ。導入ソフトとライブラリは、同じ種別の行を、キーで分ける
+  const GROUPS = [["check", "点検"], ["service", "サービス"], ["task", "定期処理"], ["software", "導入ソフト"], ["lib", "ライブラリ"],
+                  ["container", "コンテナ"], ["version", "バージョン"], ["metric", "負荷"]];
+  const groupOf = it => it.kind === "software" && String(it.key).startsWith("lib|") ? "lib" : (GROUPS.some(g => g[0] === it.kind) ? it.kind : "other");
+  const groups = d.reporting ? [...GROUPS, ["other", "その他"]].map(([g, t]) => [g, t, d.items.filter(it => groupOf(it) === g)]).filter(x => x[2].length) : [];
+  const names = [["main", "概要"], ...groups.map(([g, t]) => ["g_" + g, t]), ["chg", "変更履歴"], ["hist", "応答の履歴"]];
   const tabs = el("div", {class: "tabs"});
   const body = el("div", {class: "pane"});
   const show = k => { [...tabs.children].forEach(b => b.classList.toggle("on", b.dataset.k === k)); body.replaceChildren(panes[k]); };
-  names.forEach(([k, t]) => tabs.append(el("button", {class: "tab", "data-k": k, onclick: () => show(k)}, t)));
+  const tabBtn = {};
+  names.forEach(([k, t]) => { tabBtn[k] = el("button", {class: "tab", "data-k": k, onclick: () => show(k)}, t); tabs.append(tabBtn[k]); });
+  const refreshTabs = () => groups.forEach(([g, t, items]) => {
+    const n = items.filter(it => it.bad).length;
+    tabBtn["g_" + g].textContent = t + (n ? " ⚠" + n : "");
+  });
 
   // 概要
   const dev = d.device;
@@ -255,21 +265,23 @@ async function openDetail(mac) {
   if (dev.overridden) cat.value = String(dev.category);
   const label = el("input", {type: "text", maxlength: META.max_label, value: dev.label, size: 40});
   const note = el("input", {type: "text", value: dev.note, size: 40});
+  const sum = el("div", {class: "sum"}, d.summary.join("\n"));
+  const banner = el("div", {class: "banner"}, d.warns.join("\n"));
+  banner.hidden = !d.warns.length;
   panes.main = el("div", {}, el("div", {style: "font-size:16px;font-weight:700;margin-bottom:10px"}, el("span", {style: "color:" + META.colors[dev.status]}, "● "), dev.title),
+    sum,
     el("div", {class: "kv"}, d.rows.flatMap(([k, v]) => [el("div", {}, k), el("div", {}, v)]),
       el("div", {}, "根拠"), el("div", {style: "white-space:pre-wrap"}, d.evidence.join("\n") || "-"),
       el("div", {}, "カテゴリ"), cat, el("div", {}, "表示名"), label, el("div", {}, "役割・止まったときの影響"), note));
 
-  // 動作しているもの
-  const sum = el("div", {class: "sum"}, d.summary.join("\n"));
-  const banner = el("div", {class: "banner"}, d.warns.join("\n"));
-  banner.hidden = !d.warns.length;
-  const run = el("div", {}, sum);
-  if (d.reporting) {
-    const tb = el("tbody"); const rows = [];
-    d.items.forEach(it => {
+  // 種別ごとの一覧（選択・コピーは、全タブの行をまとめて扱う）
+  const rows = [];
+  const text = only => rows.filter(r => !only || r.tr.classList.contains("sel")).map(r => [r.it.required ? "★" : "", r.it.kind_label, r.it.name, r.it.state].join("\t")).join("\n");
+  groups.forEach(([g, t, items]) => {
+    const tb = el("tbody");
+    items.forEach(it => {
       const req = el("td", {class: "req", title: "ダブルクリックで「必須」を切り替え"}, it.required ? "★" : "");
-      const tr = el("tr", {class: "row" + (it.bad ? " bad" : "")}, req, el("td", {}, (it.bad ? "⚠ " : "") + it.kind_label), el("td", {}, it.name), el("td", {}, it.state));
+      const tr = el("tr", {class: "row" + (it.bad ? " bad" : "")}, req, el("td", {}, (it.bad ? "⚠ " : "") + it.name), el("td", {}, it.state));
       tr.addEventListener("click", e => {
         if (e.ctrlKey || e.metaKey) tr.classList.toggle("sel");
         else { rows.forEach(r => r.tr.classList.remove("sel")); tr.classList.add("sel"); }
@@ -283,17 +295,17 @@ async function openDetail(mac) {
         if (nd.error || OPEN !== mac) return;
         sum.textContent = nd.summary.join("\n"); banner.textContent = nd.warns.join("\n"); banner.hidden = !nd.warns.length;
         const bad = new Map(nd.items.map(x => [x.kind + "|" + x.key, x.bad]));
-        rows.forEach(r => { const b = bad.get(r.it.kind + "|" + r.it.key); if (b !== undefined) r.tr.classList.toggle("bad", b); });
+        rows.forEach(r => { const b = bad.get(r.it.kind + "|" + r.it.key); if (b !== undefined) { r.it.bad = b; r.tr.classList.toggle("bad", b); } });
+        refreshTabs();
       });
       rows.push({tr, it}); tb.append(tr);
     });
-    const text = only => rows.filter(r => !only || r.tr.classList.contains("sel")).map(r => [r.it.required ? "★" : "", r.it.kind_label, r.it.name, r.it.state].join("\t")).join("\n");
-    run.append(el("table", {}, el("thead", {}, el("tr", {}, el("th", {}, "必須"), el("th", {}, "種別"), el("th", {}, "名前"), el("th", {}, "状態・内容"))), tb),
+    panes["g_" + g] = el("div", {}, el("table", {}, el("thead", {}, el("tr", {}, el("th", {}, "必須"), el("th", {}, "名前"), el("th", {}, "状態・内容"))), tb),
       el("div", {class: "hint"}, "「必須」の列をダブルクリックで ★ を切り替え。必須のものが止まる・見当たらなくなると、カードに警告が出ます。行をクリックで選択（Ctrl で複数）。"),
       el("div", {style: "margin-top:8px;display:flex;gap:8px"}, el("button", {onclick: () => copyText(text(true) || text(false))}, "選択した行をコピー"),
         el("button", {onclick: () => copyText(text(false))}, "一覧をすべてコピー")));
-  }
-  panes.run = run;
+  });
+  refreshTabs();
   panes.chg = el("pre", {}, d.changes);
   panes.hist = el("pre", {}, d.history.map(h => h.ts + "  " + (h.ok ? "OK " : "NG ") + "  " + h.method).join("\n") || "記録がありません");
 
@@ -308,7 +320,8 @@ async function openDetail(mac) {
   const modal = el("div", {class: "modal"}, dlg);
   modal.addEventListener("mousedown", e => { if (e.target === modal) close(); });
   $("modalRoot").replaceChildren(modal);
-  show(d.warns.length ? "run" : "main");   // 注意があるときは、原因の行が先頭に並ぶ一覧から開く
+  const firstBad = groups.find(([g, t, items]) => items.some(it => it.bad));   // 注意があるときは、原因の種別から開く（点検が先頭）
+  show(firstBad ? "g_" + firstBad[0] : "main");
 }
 
 load(true);
