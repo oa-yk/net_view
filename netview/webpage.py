@@ -248,7 +248,9 @@ async function openDetail(mac) {
                   ["container", "コンテナ"], ["version", "バージョン"], ["metric", "負荷"]];
   const groupOf = it => it.kind === "software" && String(it.key).startsWith("lib|") ? "lib" : (GROUPS.some(g => g[0] === it.kind) ? it.kind : "other");
   const groups = d.reporting ? [...GROUPS, ["other", "その他"]].map(([g, t]) => [g, t, d.items.filter(it => groupOf(it) === g)]).filter(x => x[2].length) : [];
-  const names = [["main", "概要"], ...groups.map(([g, t]) => ["g_" + g, t]), ["chg", "変更履歴"], ["hist", "応答の履歴"]];
+  const alertLabel = n => "アラート" + (n ? " ⚠" + n : "");
+  const names = [...(d.reporting ? [["alert", alertLabel(d.warns.length)]] : []), ["main", "概要"],
+                 ...groups.map(([g, t]) => ["g_" + g, t]), ["chg", "変更履歴"], ["hist", "応答の履歴"]];
   const tabs = el("div", {class: "tabs"});
   const body = el("div", {class: "pane"});
   const show = k => { [...tabs.children].forEach(b => b.classList.toggle("on", b.dataset.k === k)); body.replaceChildren(panes[k]); };
@@ -265,12 +267,14 @@ async function openDetail(mac) {
   if (dev.overridden) cat.value = String(dev.category);
   const label = el("input", {type: "text", maxlength: META.max_label, value: dev.label, size: 40});
   const note = el("input", {type: "text", value: dev.note, size: 40});
-  const sum = el("div", {class: "sum"}, d.summary.join("\n"));
-  const banner = el("div", {class: "banner"}, d.warns.join("\n"));
-  banner.hidden = !d.warns.length;
+  const calm = lines => lines.filter(l => !l.startsWith("⚠")).join("\n");   // ⚠ の行は、アラートのタブに出す
+  const sum = el("div", {class: "sum"}, calm(d.summary));
+  const alertText = w => w.length ? w.join("\n") : "アラートはありません";
+  panes.alert = el("pre", {}, alertText(d.warns));
   panes.main = el("div", {}, el("div", {style: "font-size:16px;font-weight:700;margin-bottom:10px"}, el("span", {style: "color:" + META.colors[dev.status]}, "● "), dev.title),
     sum,
     el("div", {class: "kv"}, d.rows.flatMap(([k, v]) => [el("div", {}, k), el("div", {}, v)]),
+      d.same_name ? [el("div", {}, "同じ名前の記録"), el("div", {style: "white-space:pre-wrap;color:var(--warn)"}, d.same_name)] : [],
       el("div", {}, "根拠"), el("div", {style: "white-space:pre-wrap"}, d.evidence.join("\n") || "-"),
       el("div", {}, "カテゴリ"), cat, el("div", {}, "表示名"), label, el("div", {}, "役割・止まったときの影響"), note));
 
@@ -293,7 +297,8 @@ async function openDetail(mac) {
         it.required = on; req.textContent = on ? "★" : ""; load(true);
         const nd = await api("/api/device?mac=" + encodeURIComponent(mac));   // 必須にすると警告が変わるので、見出し・帯・行の色を取り直す
         if (nd.error || OPEN !== mac) return;
-        sum.textContent = nd.summary.join("\n"); banner.textContent = nd.warns.join("\n"); banner.hidden = !nd.warns.length;
+        sum.textContent = calm(nd.summary); panes.alert.textContent = alertText(nd.warns);
+        if (tabBtn.alert) tabBtn.alert.textContent = alertLabel(nd.warns.length);
         const bad = new Map(nd.items.map(x => [x.kind + "|" + x.key, x.bad]));
         rows.forEach(r => { const b = bad.get(r.it.kind + "|" + r.it.key); if (b !== undefined) { r.it.bad = b; r.tr.classList.toggle("bad", b); } });
         refreshTabs();
@@ -315,13 +320,19 @@ async function openDetail(mac) {
     close(); load(true);
   };
   const copyBtn = el("button", {onclick: async () => { const r = await api("/api/text/device?mac=" + encodeURIComponent(mac)); if (r.text) copyText(r.text); }}, "全部コピー");
-  const dlg = el("div", {class: "dlg"}, banner, tabs, body,
-    el("div", {class: "foot"}, el("span", {class: "note"}, "※ 保存するのは、カテゴリ・表示名・役割です"), copyBtn, el("button", {onclick: close}, "閉じる"), el("button", {class: "primary", onclick: save}, "保存")));
+  const delBtn = el("button", {onclick: async () => {
+    if (!confirm("「" + dev.title + "」の記録を削除します。\n報告・必須の印・変更履歴も消えます。元には戻せません。\n\nいまもネットワークにいる機器は、次の巡回でまた現れます。\n\n実行しますか？")) return;
+    const r = await api("/api/device/delete", {mac});
+    if (!r.ok) { alert(r.error || "削除できませんでした"); return; }
+    close(); load(true);
+  }}, "この機器を削除");
+  const dlg = el("div", {class: "dlg"}, tabs, body,
+    el("div", {class: "foot"}, el("span", {class: "note"}, "※ 保存するのは、カテゴリ・表示名・役割です"), delBtn, copyBtn, el("button", {onclick: close}, "閉じる"), el("button", {class: "primary", onclick: save}, "保存")));
   const modal = el("div", {class: "modal"}, dlg);
   modal.addEventListener("mousedown", e => { if (e.target === modal) close(); });
   $("modalRoot").replaceChildren(modal);
   const firstBad = groups.find(([g, t, items]) => items.some(it => it.bad));   // 注意があるときは、原因の種別から開く（点検が先頭）
-  show(firstBad ? "g_" + firstBad[0] : "main");
+  show(d.reporting && d.warns.length ? "alert" : firstBad ? "g_" + firstBad[0] : "main");
 }
 
 load(true);

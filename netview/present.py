@@ -55,6 +55,15 @@ def _clip(text, n):
     return text if len(text) <= n else text[: n - 1] + "…"
 
 
+def same_name_text(found, now):
+    """同じ名前の他の記録の説明（無ければ空）。どれを消すかは、人が決める。"""
+    if not found:
+        return ""
+    lines = ["%s（MAC %s、%s、最後に見えたのは%s）" % (f["ip"], f["mac"], "報告あり" if f["reporting"] else "報告なし",
+                                              _ago(now - f["last_seen"]) if f["last_seen"] else "不明") for f in found]
+    return "\n".join(lines) + "\n古い記録が残っているだけなら、そちらを削除できます（いまも見えている機器は、次の巡回でまた現れます）"
+
+
 def _device_label(d):
     """ドラッグ中の表示などに使う、機器を指す短い名前。"""
     return d["label"] or d["name"] or d["ip"] or d["mac"]

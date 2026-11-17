@@ -15,7 +15,7 @@ from urllib.parse import parse_qs, urlparse
 from .present import (CHANGE_LABEL, COLORS, ITEM_LABEL, KIND_LABEL, MAX_CATEGORY_NAME, MAX_LABEL, OVERALL_COLOR,
                       OVERALL_TEXT, STATUS_LABEL, _ago, _device_label, _fmt_ts, device_report, device_rows,
                       format_changes, inventory_rows, inventory_summary, is_problem_row, short_vendor,
-                      status_report)
+                      status_report, same_name_text)
 from .engine import required_problems
 from .webpage import PAGE
 
@@ -92,6 +92,7 @@ class Api:
             "history": [{"ts": _fmt_ts(h["ts"]), "ok": bool(h["ok"]), "method": h["method"]}
                         for h in self.engine.history(mac, 30)],
             "categories": self.engine.snapshot()["categories"],
+            "same_name": same_name_text(self.engine.same_name_devices(mac), now),
         }
 
     def text_status(self):
@@ -118,6 +119,11 @@ class Api:
             return {"ok": False, "error": "選んだカテゴリ、または機器がすでにありません。開き直してください。"}
         self.engine.store.set_label(mac, _text(body.get("label"))[:MAX_LABEL])
         self.engine.store.set_note(mac, _text(body.get("note")))
+        return {"ok": True}
+
+    def delete_device(self, body):
+        if not self.engine.remove_device(_text(body.get("mac"))):
+            return {"ok": False, "error": "この機器は削除できません（すでに無い、またはこの PC 自身です）。"}
         return {"ok": True}
 
     def set_required(self, body):
@@ -292,7 +298,7 @@ def make_server(api, bind, port, user, password, throttle=None):
             raw = self.rfile.read(n)   # 断るときも本文は読み捨てる（次の要求と混ざらないように）
             if self.headers.get("X-NV") != "1" or not (self.headers.get("Content-Type") or "").startswith("application/json"):
                 return self._send(403, {"error": "forbidden"})
-            routes = {"/api/device/save": api.save_device, "/api/required": api.set_required, "/api/scan": api.scan,
+            routes = {"/api/device/save": api.save_device, "/api/device/delete": api.delete_device, "/api/required": api.set_required, "/api/scan": api.scan,
                       "/api/move": api.move, "/api/category": api.category}
             fn = routes.get(urlparse(self.path).path)
             if fn is None:

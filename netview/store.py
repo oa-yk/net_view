@@ -246,6 +246,13 @@ class Store:
         self._exec("DELETE FROM devices WHERE mac=?", (mac,))
         self._exec("DELETE FROM results WHERE mac=?", (mac,))
 
+    def forget_device(self, mac: str):
+        """利用者が消した機器。機器の記録に加えて、報告・必須の印・変更履歴も消す（残すと、消した機器の名前が画面に残る）。"""
+        with self.lock:
+            for table in ("devices", "results", "inventory", "required", "changes"):
+                self.conn.execute("DELETE FROM %s WHERE mac=?" % table, (mac,))
+            self.conn.commit()
+
     def replace_device(self, old: str, new: str):
         """機器の交換。利用者が付けた設定（表示名・メモ・種類・見出し・必須の印）を新しい記録に引き継ぎ、
         古い記録は消す。新しい側に既にある設定は上書きしない。"""

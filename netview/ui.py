@@ -8,7 +8,7 @@ from tkinter import font as tkfont
 from tkinter import messagebox, simpledialog, ttk
 
 from .engine import required_problems
-from .present import (CHIP_W, CHIP_H, GAP, BG, BG_HEAD, CARD, CHANGE_LABEL, CHIP_BASE, COLORS, DRAG_MIN, EDGE, FONT, INK, ITEM_LABEL, KIND_LABEL, LINE, MAX_CATEGORY_NAME, MAX_LABEL, MUTED, OVERALL_COLOR, OVERALL_TEXT, RESULT_LABEL, SERVICE_MARK, STATUS_LABEL, TEXT, _SUFFIX, _ago, _clip, _device_label, _epoch_text, _fmt_date, _fmt_ts, _problem_name, check_rows, check_warnings, device_report, device_rows, format_changes, inventory_rows, inventory_summary, is_problem_row, load_warnings, metric_rows, short_vendor, status_report, task_status)
+from .present import (CHIP_W, CHIP_H, GAP, BG, BG_HEAD, CARD, CHANGE_LABEL, CHIP_BASE, COLORS, DRAG_MIN, EDGE, FONT, INK, ITEM_LABEL, KIND_LABEL, LINE, MAX_CATEGORY_NAME, MAX_LABEL, MUTED, OVERALL_COLOR, OVERALL_TEXT, RESULT_LABEL, SERVICE_MARK, STATUS_LABEL, TEXT, _SUFFIX, _ago, _clip, _device_label, _epoch_text, _fmt_date, _fmt_ts, _problem_name, check_rows, check_warnings, device_report, device_rows, format_changes, inventory_rows, inventory_summary, is_problem_row, load_warnings, metric_rows, same_name_text, short_vendor, status_report, task_status)
 
 # ---- tkinter 用の部品 ----
 def _mix(base, color, ratio):
@@ -495,7 +495,20 @@ class App:
         menu = self._menu()
         menu.add_command(label="この機器の情報をコピー", command=lambda: self.copy_device(mac))
         menu.add_command(label="詳細を開く", command=lambda: self.detail(mac))
+        menu.add_command(label="この機器を削除", command=lambda: self.remove_device(mac))
         menu.tk_popup(event.x_root, event.y_root)
+
+    def remove_device(self, mac):
+        d = next((x for x in self.snap["devices"] if x["mac"] == mac), None)
+        if d is None or not messagebox.askyesno(
+                "net_view", "「%s」の記録を削除します。\n報告・必須の印・変更履歴も消えます。元には戻せません。\n\n"
+                "いまもネットワークにいる機器は、次の巡回でまた現れます。\n\n実行しますか？" % _device_label(d),
+                icon="warning", default="no"):
+            return
+        if not self.engine.remove_device(mac):
+            messagebox.showwarning("net_view", "この機器は削除できません（すでに無い、またはこの PC 自身です）。")
+            return
+        self.refresh()
 
     def _selectable(self, parent, text, fg=TEXT, width=48, font=None, bg=BG):
         """選択してコピーできる読み取り専用の文字（見出しの部品では選択できないため）。"""
@@ -546,21 +559,21 @@ class App:
         bottom.pack(side="bottom", fill="x")   # 保存は、どのタブを見ていても押せるよう下に固定する
         inv = self.engine.inventory(mac)
         warns = [l for l in inventory_summary(inv, time.time(), self.engine.required(mac)) if l.startswith("⚠")] if inv else []
-        if warns:   # どのタブを見ていても気づけるよう、窓の上に注意を出す
-            banner = tk.Frame(win, bg=COLORS["warn"])
-            banner.pack(side="top", fill="x", padx=8, pady=(8, 0))
-            tk.Label(banner, text="\n".join(warns), bg=COLORS["warn"], fg=INK, justify="left", anchor="w",
-                     wraplength=760, font=(FONT, 9, "bold")).pack(fill="x", padx=10, pady=6)
         nb = ttk.Notebook(win)
         nb.pack(fill="both", expand=True, padx=8, pady=(8, 0))
-        tab_main, tab_run, tab_chg, tab_hist = (ttk.Frame(nb, padding=14) for _ in range(4))
+        tab_alert, tab_main, tab_run, tab_chg, tab_hist = (ttk.Frame(nb, padding=14) for _ in range(5))
+        if inv is not None:   # 注意は、専用のタブに出す（先頭。あるときは、ここから開く）
+            nb.add(tab_alert, text="アラート" + (" ⚠%d" % len(warns) if warns else ""))
+            self._selectable(tab_alert, "\n".join(warns) or "アラートはありません", width=104).pack(fill="x")
         nb.add(tab_main, text="概要")
-        nb.add(tab_run, text="動作しているもの" + (" ⚠%d" % len(warns) if warns else ""))
-        if warns:
-            nb.select(tab_run)   # 注意があるときは、原因の行が先頭に並ぶ一覧から開く
+        nb.add(tab_run, text="動作しているもの")
+        nb.select(tab_alert if warns else tab_main)   # 注意が無いときは、概要から開く
         nb.add(tab_chg, text="変更履歴")
         nb.add(tab_hist, text="応答の履歴")
         rows = device_rows(d)
+        same = same_name_text(self.engine.same_name_devices(mac), time.time())
+        if same:
+            rows.append(("同じ名前の記録", same))
         f = tab_main
         tk.Label(f, text="●", bg=BG, fg=COLORS[d["status"]], font=(FONT, 12)).grid(row=0, column=0, sticky="w")
         tk.Label(f, text=_device_label(d), bg=BG, fg=TEXT, wraplength=400, justify="left",
@@ -598,11 +611,23 @@ class App:
             win.destroy()
             self.refresh()
 
+        def remove():
+            if not messagebox.askyesno("net_view", "「%s」の記録を削除します。\n報告・必須の印・変更履歴も消えます。元には戻せません。\n\n"
+                                       "いまもネットワークにいる機器は、次の巡回でまた現れます。\n\n実行しますか？" % _device_label(d),
+                                       parent=win, icon="warning", default="no"):
+                return
+            if not self.engine.remove_device(mac):
+                messagebox.showwarning("net_view", "この機器は削除できません（すでに無い、またはこの PC 自身です）。", parent=win)
+                return
+            win.destroy()
+            self.refresh()
+
         ttk.Button(bottom, text="保存", style="Accent.TButton", command=save).pack(side="right")
         ttk.Button(bottom, text="閉じる", command=win.destroy).pack(side="right", padx=8)
         copy_btn = ttk.Button(bottom, text="全部コピー")
         copy_btn.config(command=lambda: self.copy_device(mac, copy_btn))
         copy_btn.pack(side="right")
+        ttk.Button(bottom, text="この機器を削除", command=remove).pack(side="right", padx=8)
         tk.Label(bottom, text="※ 保存するのは、カテゴリ・表示名・役割です", bg=BG, fg=MUTED,
                  font=(FONT, 8)).pack(side="left")
         self._run_tab(tab_run, mac)

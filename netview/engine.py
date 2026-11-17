@@ -411,6 +411,38 @@ class Engine:
         self._record_new_ports(mac, before, ports)
 
     # ---- 状態の算出 -------------------------------------------------
+    def remove_device(self, mac: str) -> bool:
+        """利用者が機器の記録を消す。この PC 自身（self-）は、巡回のたびに作り直されるので消せない。"""
+        if self.store.device(mac) is None or mac.startswith("self-"):
+            return False
+        self.store.forget_device(mac)
+        return True
+
+    @staticmethod
+    def _name_key(name) -> str:
+        return str(name or "").strip().lower().split(".")[0]   # ドメインの違い（oa-pc と oa-pc.local）は同じ名前とみなす
+
+    def same_name_devices(self, mac: str) -> list:
+        """同じ名前（報告された機器名、なければ検出した名前）の、他の記録。DHCP や NIC の違いで、同じ機器が複数出るのを見つける。"""
+        now = self.clock()
+
+        def key(d):
+            row = self.store.inventory(d["mac"])
+            host = json.loads(row["data"]).get("host") if row else None
+            return self._name_key(host or d["name"])
+
+        me = self.store.device(mac)
+        if me is None or mac.startswith("self-") or not key(me):
+            return []
+        mine, found = key(me), []
+        for d in self.store.devices():
+            if d["mac"] == mac or d["mac"].startswith("self-") or d["last_seen"] is None or now - d["last_seen"] > HIDE_AFTER:
+                continue
+            if key(d) == mine:
+                found.append({"mac": d["mac"], "ip": d["ip"], "last_seen": d["last_seen"],
+                              "reporting": self.store.inventory(d["mac"]) is not None})
+        return sorted(found, key=lambda x: -(x["last_seen"] or 0))
+
     def snapshot(self) -> dict:
         now = self.clock()
         gateways = {ln.gateway for ln in self.localnets if ln.gateway}

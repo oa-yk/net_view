@@ -62,7 +62,7 @@ def test_a_missing_required_item_is_a_problem_row():
     assert is_problem_row(gone[0], gone[4])
 
 
-def test_detail_window_opens_on_the_problem_list_with_a_banner_and_problem_rows_first(receiver_env):
+def test_detail_window_opens_on_the_alert_tab_and_lists_problem_rows_first(receiver_env):
     pytest.importorskip("tkinter")
     r, eng, _ = receiver_env
     r.accept_report(PC, _report(services=[{"name": "ok-svc", "display": "", "state": "running", "path": ""},
@@ -83,8 +83,9 @@ def test_detail_window_opens_on_the_problem_list_with_a_banner_and_problem_rows_
                 walk(c)
         walk(win)
         nb = next(w for w in widgets if w.winfo_class() == "TNotebook")
-        assert "⚠" in nb.tab(nb.select(), "text")                       # 注意があるときは、その一覧から開く
-        assert any(w.winfo_class() == "Label" and "bad-svc" in str(w.cget("text")) for w in widgets)   # 窓の上の知らせ
+        assert nb.tab(nb.select(), "text").startswith("アラート ⚠")      # 注意があるときは、アラートのタブから開く
+        assert any(w.winfo_class() == "Text" and "bad-svc" in w.get("1.0", "end") for w in widgets)   # タブの中の知らせ
+        assert not any(w.winfo_class() == "Label" and "bad-svc" in str(w.cget("text")) for w in widgets)   # 窓の上には出さない
         tree = next(w for w in widgets if w.winfo_class() == "Treeview")
         first = tree.item(tree.get_children()[0])
         assert "bad-svc" in first["values"] and "bad" in first["tags"]   # 問題の行が先頭、色付き
