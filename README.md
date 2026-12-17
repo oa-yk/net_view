@@ -1,8 +1,9 @@
 # net_view
 
 社内 LAN のネットワーク監視と、機器の中の状態の監視、脆弱性の検知を行うツールです。Python の標準ライブラリだけで動きます。
+製品は「ネットワーク監視」「脆弱性検知」「攻撃検知」の3つの機能で構成し、このリポジトリはそのうちネットワーク監視と脆弱性検知を受け持ちます。攻撃検知は別のプログラム sec_watch が受け持ち、いまテスト中です（後日、別に公開します）。
 
-*A small LAN monitoring tool (Python standard library only). It sweeps the local segment, optional agents on Windows / Linux / macOS report their internal state (services, log errors, disks, installed software), and the browser edition matches that software against end-of-life data, CISA KEV and OSV.dev. It does not detect attacks or intrusions. Japanese UI.*
+*A small LAN monitoring tool (Python standard library only). It sweeps the local segment, optional agents on Windows / Linux / macOS report their internal state (services, log errors, disks, installed software), and the browser edition matches that software against end-of-life data, CISA KEV and OSV.dev. Attack detection is provided by a separate program, sec_watch, which is still being tested and will be published separately. Japanese UI.*
 
 > **注意: ブラウザ版の通信は暗号化されません。**
 > ブラウザ版のログインは Basic 認証で、HTTPS ではありません。パスワードと画面の内容は平文で流れます。
@@ -18,7 +19,7 @@
 | ネットワーク監視 | 自分のセグメントを定期的に（既定 10 分ごと）ping と ARP で巡回し、機器の応答・停止・新しく現れた機器・機器の交換（同じ IP で別の MAC）を記録します。MAC のメーカー名・NetBIOS 名・開いているポートから機器の種類を推定し、新しく開いたポートは 7 日間、注意として出します。常時動いている機器が止まったら知らせます（画面版は画面を前に出し、ブラウザ版はメール）。 | net_view（画面版）、net_view_web（ブラウザ版） |
 | 機器の中の監視 | 監視される機器に入れたプログラムが、サービスや常駐の失敗、ログのエラー（週1回）、負荷、ディスク、証明書の期限、入れたソフトと版を集めます。 | net_agent（集めて報告）、agent_view（その機器だけの画面） |
 | 脆弱性検知 | net_agent が報告した OS・ソフト・ライブラリの版を、endoflife.date（サポート終了）、米 CISA の KEV（悪用が確認された脆弱性）、OSV.dev（Debian・Ubuntu の deb パッケージ、pip・npm のライブラリ）と照合します。 | net_view_web（ブラウザ版）、agent_view |
-| 攻撃検知 | **このリポジトリにはありません。** 不正ログインや侵入の検知は行いません。 | — |
+| 🟡 攻撃検知 | sec_watch が受け持ちます。**テスト中で、このリポジトリには入っていません。** テストが終わり次第、別に公開します。 | 🟡 sec_watch（テスト中・後日公開） |
 
 - 画面版（net_view）は脆弱性の照合をしません。照合はブラウザ版と agent_view だけです。
 - AI による要約（任意）: ブラウザ版のメールの通知に、社内の OpenAI 互換サーバ、または OpenAI の API キーを置いたときだけ、要約を付けます。外へ出す文面では機器名と IP を伏せます。
@@ -31,6 +32,7 @@
 - △: 条件つき（注を参照）
 - ?: 未確認（コード上は動く道があるが、試していない）
 - ×: 非対応
+- 🟡: テスト中で後日公開（このリポジトリには入っていません）
 
 | 機能 | プログラム | Windows | Linux | macOS |
 | --- | --- | --- | --- | --- |
@@ -40,7 +42,7 @@
 | 機器の中の監視 | agent_view | × | ○ | × |
 | 脆弱性検知 | net_view_web（ブラウザ版） | ? | ○ | × |
 | 脆弱性検知 | agent_view | × | ○ | × |
-| 攻撃検知 | なし | × | × | × |
+| 🟡 攻撃検知 | 🟡 sec_watch（テスト中・後日公開） | 🟡 追記予定 | 🟡 追記予定 | 🟡 追記予定 |
 
 脆弱性検知の対象（net_agent を入れた機器）の OS ごとの違い:
 
@@ -58,6 +60,7 @@
 | net_view_web（ブラウザ版） | `web/net_view_web.py` | 監視する機器（Linux） | systemd の `net_view_web`（雛形 `web/net_view_web.service`） |
 | net_agent | `net_agent.py`（Windows は `net_agent.exe`） | 監視される機器（何台でも） | `net_agent`（Windows はタスクスケジューラ、Linux は systemd、macOS は launchd） |
 | agent_view | `agent_view_linux/agent_view.py` | 単独で見たい Linux 機器 | systemd の `agent_view` |
+| 🟡 sec_watch（テスト中・後日公開） | 追記予定 | 追記予定 | 追記予定 |
 
 監視する側は net_view と net_view_web のどちらか1つを動かします（同じ機器で両方は動きません）。
 
@@ -169,6 +172,10 @@ systemctl is-active agent_view
 
 - systemd に `agent_view.service` を登録して起動します。
 - 動作確認だけなら `python3 agent_view.py --no-access-check` を動かし、機器の中で `curl http://127.0.0.1:47656/` を見ます（登録には使えません）。
+
+### 🟡 sec_watch（攻撃検知・テスト中）
+
+テストが終わり、公開の準備ができたら追記します。
 
 ![機器の詳細](docs/screenshot_detail.png)
 <!-- 画像2: net_agent を入れた機器の詳細画面（タブ: サービス・ログ・セキュリティの照合など） -->
