@@ -26,16 +26,69 @@
 
 ## 構成
 
+### 全体の形
+
+```
+ 監視する側（1台）                                監視される側（任意・何台でも）
+ ┌─────────────────────────────┐          ┌───────────────────────┐
+ │ Windows 画面版  main.py      │          │ net_agent.py          │
+ │   または                     │ ◀─────── │  （Windows / Linux /   │
+ │ ブラウザ版  web/net_view_web │  TCP     │    macOS / Docker）    │
+ │                              │  47654   │  常駐して1分ごとに報告 │
+ │  共通の本体 netview/         │ ───────▶ │                       │
+ │  履歴 DB netview.sqlite      │  UDP     └───────────────────────┘
+ └─────────────────────────────┘  探索の応答
+        │ ping / ARP / ポート確認（自分のセグメントだけ）
+        ▼
+   同じセグメントの機器（エージェントの無い機器も含む）
+```
+
+- 監視する側は、画面版とブラウザ版のどちらか1つを動かします。中身は同じ `netview/` パッケージで、同じ DB を同時に使わないよう二重起動を止めます。
+- エージェントの無い機器も、巡回で生死・メーカー・機器名・開いているポートが分かります。エージェントを入れた機器だけ、中の状態まで見えます。
+- エージェントは監視側を UDP のブロードキャストで探し、見つけた相手に TCP で JSON を送ります。監視側は名乗りを信用せず、送り元 IP から MAC を引いて機器を決めます。まだ巡回で見えていない機器や、監視しているセグメントの外からの報告は受け付けません。
+
+### プログラム
+
+| 場所 | 動く場所 | 役割 |
+| --- | --- | --- |
+| `main.py` | Windows（監視する側） | 画面版の入口。tkinter の画面で、普段は最小化して常駐し、異常のときに前面に出ます。`--show` で画面を出して起動 |
+| `web/net_view_web.py` | Linux など（監視する側） | ブラウザ版の入口。画面なしで常駐し、`http://<IP>:47655/` で見ます。メールの通知はこちらだけ |
+| `net_agent.py` | 監視される機器 | 報告プログラム。常駐し、サービス・コンテナ・負荷は1分ごと、入れたソフト・版・定期処理・ライブラリは30分ごとに集め直し、ログのエラーと証明書の期限は週1回点検します。`--install` で常駐を登録（Windows はタスクスケジューラ、Linux は systemd、macOS は launchd） |
+| `agent_view_linux/agent_view.py` | Linux 機器（単独） | その機器だけの状態画面。報告はせず、127.0.0.1 で待ち受けて Cloudflare Tunnel と Access の先から見ます。収集は `net_agent.py` の部品を使います |
+
+### 本体 `netview/` の部品
+
+| ファイル | 役割 |
+| --- | --- |
+| `engine.py` | 巡回と状態判定。セグメントを掃引して ARP と合わせ、機器の生死・新しい機器・機器の交換（同じ IP で別 MAC）・新しく開いたポートを記録します。手動の初回調査では外部アドレスまでの経路も追います |
+| `probe.py` | 実際にパケットを送る層（ping、TCP の接続確認、ARP、tracert、NetBIOS 名）。送る前に必ず範囲を確かめ、自分のセグメントと `trace_target` 以外へは送りません |
+| `sysinfo.py` | OS のコマンドから、この機器のセグメントとゲートウェイを知ります。VPN 系のアダプタは除きます |
+| `classify.py` | メーカー名・開いているポート・機器名から機器の種類を推定し、確度と根拠を返します |
+| `oui.py` | MAC アドレスからメーカー名を引きます（`data/oui.csv`） |
+| `receiver.py` | エージェントからの探索に答え、報告を受け取って DB に保存します |
+| `store.py` | 履歴 DB（SQLite）。機器は MAC で識別するので、IP が変わっても同じ機器として追えます。応答の履歴、経路、エージェントの報告、変更の履歴、必須の印、分類を持ちます |
+| `vuln.py` | 入れたソフトの版を、endoflife.date（サポート終了）・CISA KEV（悪用された脆弱性）・OSV.dev（deb、PyPI、npm）と照合します。取得は1日1回で、照合は手元に保存したデータだけで行います |
+| `notify.py` | 異常と復旧をまとめてメールで知らせます。社内の AI、だめなら OpenAI に原因の見立てを頼みますが、AI が使えなくても事実だけのメールは送ります |
+| `present.py` | 画面に依存しない表示の部品（画面版とブラウザ版で共通） |
+| `ui.py` | 画面版（tkinter）の画面 |
+| `web.py` / `webpage.py` | ブラウザ版の API と1枚の HTML。Basic 認証。書き込みの API は専用ヘッダと JSON を必須にして、別サイトからの操作を防ぎます |
+| `runtime.py` | 対象セグメントの決定、定期巡回、ブラウザ版のログイン情報 |
+| `settings.py` | 設定の既定値と、`netview.json` の読み込み |
+
+### そのほか
+
 | 場所 | 内容 |
 | --- | --- |
-| `main.py` | Windows の画面版（tkinter）。普段は最小化して常駐 |
-| `web/` | ブラウザ版。Linux などで画面なしに常駐し、ブラウザで見る（[web/README.md](web/README.md)） |
-| `net_agent.py` | 監視される機器に入れる報告プログラム（Windows / Linux / macOS / Docker） |
-| `agent_view_linux/` | Linux 機器の中だけの状態画面。報告はせず、Cloudflare Tunnel 経由で見る（[agent_view_linux/README.md](agent_view_linux/README.md)） |
-| `netview/` | 上の版が共有する本体（巡回・保存・受信・表示の部品） |
-| `tools/` | 報告プログラムの導入スクリプトと配布物の作成 |
+| `tools/package_agents.py` | エージェントの配布物（`agent_win` / `agent_linux` / `agent_mac`）を作ります。コミットの版を埋め込み、Windows は PyInstaller で exe にします |
+| `tools/install_agent_win.bat` ほか | 各 OS でエージェントを入れるスクリプトと説明 |
 | `data/oui.csv` | MAC アドレスのメーカー表（IEEE が公開している一覧） |
-| `tests/` | テスト |
+| `tests/` | テスト（pytest） |
+
+### 実行時にできるファイル（リポジトリには入れません）
+
+`netview.json`（設定、任意）、`netview.sqlite`（履歴 DB、初回起動で作成）、`web_password.txt`・`smtp_password.txt`・`openai_key.txt`（秘密の情報）、`vuln_cache.json`（照合用のデータ）。エージェント側は `net_agent_metrics.json`・`net_agent_weekly.json`。
+
+> macOS で画面版を動かす対応は、いまは `mac` ブランチにだけあります（`main` には入っていません）。
 
 ## 必要なもの
 
@@ -53,7 +106,20 @@
 python main.py          # 最小化して常駐します。画面を出して起動するときは --show
 ```
 
-<!-- 要記入: net_view.exe の作り方（PyInstaller のコマンド）を載せるかどうか -->
+**Windows 画面版を exe にする**
+
+> 下のコマンドは、まだ試していません。
+
+Python 3.9（tkinter 入り）と PyInstaller 6.22.3 で作ります。動かすのに標準ライブラリ以外のパッケージは要りません。
+
+```
+python -m PyInstaller --onefile --noconfirm --windowed --name net_view main.py
+```
+
+- 配るのは `dist\net_view.exe` と、その隣に置く `data\oui.csv` です。
+- `netview.json` は任意です（無ければ `netview/settings.py` の既定値）。`netview.sqlite` は初回の起動で作られるので、配りません。
+- 起動すると最小化して常駐します。`--show` で画面を出して起動します。
+- 自分で使っている `dist\` フォルダを、そのまま圧縮して配らないでください。実際の `netview.json` や `netview.sqlite` が入っています。
 
 **ブラウザ版（Linux）**
 
@@ -66,7 +132,7 @@ python3 web/net_view_web.py
 
 ### 2. 監視される側（任意: net_agent）
 
-同じセグメントにある監視側を自動で見つけて、30 分ごとに報告します。見つからないときは監視側の IP を指定します。
+同じセグメントにある監視側を自動で見つけて、常駐して1分ごとに報告します。見つからないときは監視側の IP を指定します。
 
 | OS | 導入 |
 | --- | --- |
