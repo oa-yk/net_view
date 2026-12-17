@@ -90,6 +90,42 @@
 
 > macOS で画面版を動かす対応は、いまは `mac` ブランチにだけあります（`main` には入っていません）。
 
+## 対応 OS
+
+コードが OS ごとに何をしているかを元にした表です。
+
+- ○: 対応（その OS 用の処理があり、そのために作ったもの）
+- △: 条件つき（下の注を参照）
+- ?: 未確認（コード上は動く道があるが、その使い方では試していない）
+- ×: 非対応
+
+### プログラムごと
+
+| | Windows | Linux | macOS |
+| --- | --- | --- | --- |
+| 画面版 `main.py` | ○ | ? | △ `mac` ブランチのみ。エージェントの報告は受けない |
+| ブラウザ版 `web/` | ?（常駐の雛形は systemd だけ） | ○ | ×（`mac` ブランチでは ?） |
+| 報告エージェント `net_agent.py` | ○ | ○ | ○ |
+| `agent_view_linux` | × | ○ | ×（Linux 以外では起動しない） |
+| 導入スクリプト | `install_agent_win.bat`・`install_agent.ps1` | `install_agent.sh` | `install_agent_mac.sh`・`install_agent_mac.command` |
+
+### net_agent が集めるもの
+
+| 項目 | Windows | Linux | macOS |
+| --- | --- | --- | --- |
+| サービス | Windows のサービス | systemd | launchd |
+| 定期処理 | タスクスケジューラ（Microsoft の標準のものは除く） | systemd のタイマー、cron | launchd、crontab |
+| 入れたソフト | レジストリのアンインストール情報 | apt で入れたもの（Debian / Ubuntu 系だけ） | /Applications のアプリ、Homebrew |
+| OS・ミドルの版 | ○ | ○ | ○ |
+| ライブラリ（pip・npm） | ○ | ○ | ○ |
+| Docker のコンテナ | ○（docker コマンドがあるとき） | ○（同） | ○（同） |
+| 負荷（CPU・メモリ・ディスク・ネットワーク） | ○ | ○ | △ ディスクの使用時間は 0 と表示 |
+| 証明書の期限 | 待ち受けポートと証明書ストア | 待ち受けポート | 待ち受けポート |
+| ログのエラー（週1回） | イベントログ（Application・System） | journalctl | × |
+| 常駐の登録 | タスクスケジューラ（5 分ごとに、落ちていたら立て直す） | systemd | launchd |
+
+脆弱性の照合（監視する側で行う）は、サポート終了と CISA KEV がすべての OS、OSV.dev の版ごとの照合は Linux の deb パッケージと pip・npm のライブラリです。
+
 ## 必要なもの
 
 - Python 3.8 以上（標準ライブラリのみ。外部パッケージは要りません）
