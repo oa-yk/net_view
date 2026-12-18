@@ -20,7 +20,7 @@
 | 脆弱性検知 | net_agent が報告した OS・ソフト・ライブラリの版を、endoflife.date（サポート終了）、米 CISA の KEV（悪用が確認された脆弱性）、OSV.dev（Debian・Ubuntu の deb パッケージ、pip・npm のライブラリ）と照合します。 | net_view_web（ブラウザ版）、agent_view |
 | 🟡 攻撃検知 | sec_watch が受け持ちます。**テスト中で、このリポジトリには入っていません。** テストが終わり次第、別に公開します。 | 🟡 sec_watch（テスト中・後日公開） |
 
-- 画面版（net_view）は脆弱性の照合をしません。照合はブラウザ版と agent_view だけです。
+- 画面版（net_view）は、エージェントを入れずに外からネットワークを監視するためのものです（エージェント不要の外部監視）。net_agent の報告の受け取りと脆弱性の照合は対象外です。照合はブラウザ版と agent_view だけです。
 - AI による要約（任意）: ブラウザ版のメールの通知に、社内の OpenAI 互換サーバ、または OpenAI の API キーを置いたときだけ、要約を付けます。外へ出す文面では機器名と IP を伏せます。
 
 ## 機能と OS の対応
@@ -29,17 +29,16 @@
 
 - ○: 対応（その OS 用の処理があり、そのために作ったもの）
 - △: 条件つき（注を参照）
-- ?: 未確認（コード上は動く道があるが、試していない）
 - ×: 非対応
 - 🟡: テスト中で後日公開（このリポジトリには入っていません）
 
 | 機能 | プログラム | Windows | Linux | macOS |
 | --- | --- | --- | --- | --- |
-| ネットワーク監視 | net_view（画面版） | ○ | ? | △ `mac` ブランチのみ。net_agent の報告は受けない |
-| ネットワーク監視 | net_view_web（ブラウザ版） | ? | ○ | × |
+| ネットワーク監視 | net_view（画面版） | ○ | × | △ `mac` ブランチのみ |
+| ネットワーク監視 | net_view_web（ブラウザ版） | ○ | ○ | ○ |
 | 機器の中の監視 | net_agent | ○ | ○ | ○ |
 | 機器の中の監視 | agent_view | × | ○ | × |
-| 脆弱性検知 | net_view_web（ブラウザ版） | ? | ○ | × |
+| 脆弱性検知 | net_view_web（ブラウザ版） | ○ | ○ | ○ |
 | 脆弱性検知 | agent_view | × | ○ | × |
 | 🟡 攻撃検知 | 🟡 sec_watch（テスト中・後日公開） | 🟡 追記予定 | 🟡 追記予定 | 🟡 追記予定 |
 
@@ -55,8 +54,8 @@
 
 | 名前 | ファイル | 動かす機器 | 常駐の名前 |
 | --- | --- | --- | --- |
-| net_view（画面版） | `main.py`（exe にすると `net_view.exe`） | 監視する PC（Windows） | なし（起動すると最小化して動き続ける） |
-| net_view_web（ブラウザ版） | `web/net_view_web.py` | 監視する機器（Linux） | systemd の `net_view_web`（雛形 `web/net_view_web.service`） |
+| net_view（画面版） | `main.py`（exe にすると `net_view.exe`） | 監視する PC（Windows）。エージェント不要の外部監視 | なし（起動すると最小化して動き続ける） |
+| net_view_web（ブラウザ版） | `web/net_view_web.py` | 監視する機器（Linux・Windows・macOS） | Linux は systemd の `net_view_web`（雛形 `web/net_view_web.service`）。Windows・macOS は登録の仕組みを用意していません |
 | net_agent | `net_agent.py`（Windows は `net_agent.exe`） | 監視される機器（何台でも） | `net_agent`（Windows はタスクスケジューラ、Linux は systemd、macOS は launchd） |
 | agent_view | `agent_view_linux/agent_view.py` | 単独で見たい Linux 機器 | systemd の `agent_view` |
 | 🟡 sec_watch（テスト中・後日公開） | 追記予定 | 追記予定 | 追記予定 |
@@ -85,7 +84,7 @@ python -m PyInstaller --onefile --noconfirm --windowed --name net_view main.py
 - 自分で使っている `dist\` フォルダを、そのまま圧縮して配らないでください。実際の `netview.json` や `netview.sqlite` が入っています。
 - ログオン時の自動起動は、プログラムでは登録しません。
 
-### net_view_web（ブラウザ版・Linux）
+### net_view_web（ブラウザ版・Linux / Windows / macOS）
 
 起動:
 
@@ -93,10 +92,11 @@ python -m PyInstaller --onefile --noconfirm --windowed --name net_view main.py
 python3 web/net_view_web.py
 ```
 
+- Windows では `python web\net_view_web.py` で起動します。
 - 画面は `http://<機器の IP>:47655/` です。初回の起動でパスワードを作り、`web/web_password.txt` に保存します（ユーザー名は `admin`）。
 - メールの通知の確認: `python3 web/net_view_web.py --notify-test`
 
-常駐させる（systemd）:
+常駐させる（Linux・systemd）:
 
 1. `web/net_view_web.service` を `/etc/systemd/system/net_view_web.service` に写し、`%USER%` を動かすユーザー名に、`%DIR%` を net_view を置いたフォルダに書き換えます。
 2. 次を実行します。
@@ -109,7 +109,7 @@ systemctl status net_view_web
 
 ### net_agent（監視される機器）
 
-インストールすると常駐し、同じセグメントの監視側（ブラウザ版または画面版）を自動で見つけて、1分ごとに報告します。見つからないときは、監視側の IP を指定します。
+インストールすると常駐し、同じセグメントの監視側（ブラウザ版）を自動で見つけて、1分ごとに報告します。見つからないときは、監視側の IP を指定します。
 
 まず、git の作業フォルダで配布物を作ります（Windows 用は PyInstaller が要ります）。
 
@@ -182,13 +182,13 @@ systemctl is-active agent_view
 
 - Python 3.8 以上（標準ライブラリのみ。外部パッケージは要りません）
 - net_view（画面版）: Windows 10 / 11
-- net_view_web（ブラウザ版）: Linux（`ping`、`arp` または `ip neigh`、`ip`、`traceroute`）
+- net_view_web（ブラウザ版）: Linux（`ping`、`arp` または `ip neigh`、`ip`、`traceroute`）、Windows、macOS
 
 ## 使うポート
 
 | ポート | 用途 |
 | --- | --- |
-| 47654 (UDP / TCP) | net_agent からの探索と報告（監視側） |
+| 47654 (UDP / TCP) | net_agent からの探索と報告（ブラウザ版） |
 | 47655 (TCP) | ブラウザ版の画面 |
 | 47656 (TCP, 127.0.0.1) | agent_view の画面 |
 | 47653 / 24655 / 24656 (127.0.0.1) | 二重起動の防止（監視側 / net_agent / agent_view） |
@@ -212,7 +212,7 @@ systemctl is-active agent_view
    同じセグメントの機器（エージェントの無い機器も含む）
 ```
 
-- 監視する側は、画面版とブラウザ版のどちらか1つを動かします。中身は同じ `netview/` パッケージで、同じ DB を同時に使わないよう二重起動を止めます。
+- 監視する側は、画面版とブラウザ版のどちらか1つを動かします。net_agent の報告を受けるのはブラウザ版です（画面版はエージェント不要の外部監視です）。中身は同じ `netview/` パッケージで、同じ DB を同時に使わないよう二重起動を止めます。
 - エージェントの無い機器も、巡回で生死・メーカー・機器名・開いているポートが分かります。エージェントを入れた機器だけ、中の状態まで見えます。
 - エージェントは監視側を UDP のブロードキャストで探し、見つけた相手に TCP で JSON を送ります。監視側は名乗りを信用せず、送り元 IP から MAC を引いて機器を決めます。まだ巡回で見えていない機器や、監視しているセグメントの外からの報告は受け付けません。
 
