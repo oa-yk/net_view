@@ -420,7 +420,7 @@ class Engine:
 
     @staticmethod
     def _name_key(name) -> str:
-        return str(name or "").strip().lower().split(".")[0]   # ドメインの違い（oa-pc と oa-pc.local）は同じ名前とみなす
+        return str(name or "").strip().lower().split(".")[0]   # ドメインの違い（PC-DEV-01 と PC-DEV-01.local）は同じ名前とみなす
 
     def same_name_devices(self, mac: str) -> list:
         """同じ名前（報告された機器名、なければ検出した名前）の、他の記録。DHCP や NIC の違いで、同じ機器が複数出るのを見つける。"""
