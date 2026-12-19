@@ -99,7 +99,7 @@ def parse_whois(text: str) -> Optional[str]:
             continue
         if ":" in line and not line.startswith(("[", "a.", "b.", "c.", "d.", "e.", "f.", "g.", "h.")):
             key, _, val = line.partition(":")
-        else:   # JPNIC: 「g. [Organization]      SO-Net Service」
+        else:   # JPNIC: 「g. [Organization]      EXAMPLE-NET」
             m = re.match(r"^(?:[a-z]\.\s*)?(\[[^\]]+\])\s+(.*)$", line)
             if not m:
                 continue
